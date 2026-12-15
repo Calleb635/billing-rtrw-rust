@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS plans (
 );
 CREATE TABLE IF NOT EXISTS subscribers (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, plan_id INTEGER NOT NULL REFERENCES plans,
- due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 31), active_until TEXT
+ due_day INTEGER NOT NULL CHECK(due_day BETWEEN 0 AND 31), active_until TEXT
 );
 CREATE TABLE IF NOT EXISTS catalog (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('addon','layanan')),

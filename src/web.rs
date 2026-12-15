@@ -7,6 +7,7 @@ use std::fmt::Write;
 impl IntoResponse for Error {
     fn into_response(self)->Response{
         match self {
+            Error::Missing=>(StatusCode::NOT_FOUND,"Tagihan tidak ditemukan.").into_response(),
             Error::Input(msg)=>(StatusCode::BAD_REQUEST,msg).into_response(),
             Error::Db(ref err) if err.sqlite_error_code()==Some(rusqlite::ErrorCode::ConstraintViolation)=>(StatusCode::CONFLICT,"Data duplikat atau referensi tidak valid.").into_response(),
             Error::Db(err)=>{eprintln!("Database: {err}");(StatusCode::INTERNAL_SERVER_ERROR,"Gagal membaca atau menyimpan data.").into_response()}
@@ -39,7 +40,7 @@ pub async fn home(State(app):State<App>)->db::Result<Html<String>>{
         let mut body=String::from("<section><h2>Paket internet</h2>");
         body+=&form("plan",&token,"<label>Nama paket<input name=name required maxlength=100></label><label>Harga (Rp)<input type=number name=amount required min=0></label><label>Penagihan<select name=kind><option>prabayar</option><option>pascabayar</option></select></label>","Tambah paket");
         body+="</section><section><h2>Pelanggan baru</h2>";
-        body+=&form("customer",&token,&format!("<label>Nama pelanggan<input name=name required maxlength=100></label><label>Paket<select name=id required>{plans}</select></label><label>Tanggal siklus<input name=day type=number min=1 max=31 required></label>"),"Daftarkan pelanggan");
+        body+=&form("customer",&token,&format!("<label>Nama pelanggan<input name=name required maxlength=100></label><label>Paket<select name=id required>{plans}</select></label><label>Tanggal siklus (0 = bulan kalender)<input name=day type=number min=0 max=31 value=0 required></label>"),"Daftarkan pelanggan");
         body+="</section><section><h2>Akses portal pelanggan</h2>";
         write!(body,"<form method='post' action='/admin/portal-key'><input type=hidden name=token value='{}'>{customer}<button>Terbitkan kode akses baru</button></form>",token).unwrap();
         body+="</section><section><h2>Biaya tambahan pelanggan</h2>";
@@ -96,8 +97,10 @@ pub async fn change(State(app):State<App>,Path(action):Path<String>,Form(v):Form
 }
 pub async fn invoice(State(app):State<App>,Path(id):Path<i64>)->db::Result<Html<String>>{
     let token=app.token.clone();
-    app.query(move|c|{
-        let (name,kind,start,end,discount,paid,monthly):(String,String,String,String,i64,bool,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or(Error::Input("Tagihan tidak ditemukan."))?;
+    app.query(move |c| render_invoice(c,id,None,Some(&token))).await
+}
+pub(crate) fn render_invoice(c:&Connection,id:i64,owner:Option<i64>,admin_token:Option<&str>)->db::Result<Html<String>>{
+        let (name,kind,start,end,discount,paid,monthly):(String,String,String,String,i64,bool,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?1 AND (?2 IS NULL OR b.subscriber=?2)",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or(Error::Missing)?;
         let period=if monthly {format!("{} sampai {}",esc(&start),esc(&end))} else {"Tagihan sekali bayar".to_owned()};
         let mut body=format!("<section><strong>{}</strong><p>{} · {period}</p><p>{}</p><table><tr><th>Rincian</th><th>Rupiah</th></tr>",esc(&name),esc(&kind),if paid{"Lunas"}else{"Belum lunas"});
         let mut stmt=c.prepare("SELECT name,amount FROM lines WHERE bill=? ORDER BY id")?;
@@ -105,11 +108,10 @@ pub async fn invoice(State(app):State<App>,Path(id):Path<i64>)->db::Result<Html<
         let mut total=0_i64;
         while let Some(r)=rows.next()?{let n:i64=r.get(1)?;total+=n;write!(body,"<tr><td>{}</td><td>{n}</td></tr>",esc(&r.get::<_,String>(0)?)).unwrap();}
         write!(body,"<tr><td>Diskon</td><td>{discount}</td></tr><tr><th>Total</th><th>{}</th></tr></table></section>",total-discount).unwrap();
-        if !paid {
+        if let Some(token)=admin_token.filter(|_|!paid) {
             let hidden=format!("<input type=hidden name=id value='{id}'>");
-            body+=&form("discount",&token,&format!("{hidden}<label>Diskon (Rp)<input type=number name=amount min=0 max={total} required></label>"),"Simpan diskon");
-            body+=&form("pay",&token,&hidden,"Catat pembayaran lunas");
+            body+=&form("discount",token,&format!("{hidden}<label>Diskon (Rp)<input type=number name=amount min=0 max={total} required></label>"),"Simpan diskon");
+            body+=&form("pay",token,&hidden,"Catat pembayaran lunas");
         }
         Ok(page(&format!("Invoice #{id}"),body))
-    }).await
 }

@@ -56,16 +56,6 @@ pub async fn dashboard(State(app):State<App>,headers:HeaderMap)->db::Result<Resp
 }
 pub async fn invoice(State(app):State<App>,headers:HeaderMap,Path(bill):Path<i64>)->db::Result<Response>{
     let Some(id)=owner(&app,cookie(&headers)).await? else{return Ok(Redirect::to("/customer/login").into_response());};
-    app.query(move|c|{
-        let data=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=? AND b.subscriber=?",params![bill,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?,r.get::<_,bool>(6)?))).optional()?;
-        let Some((name,kind,start,end,discount,paid,monthly))=data else{return Ok(StatusCode::NOT_FOUND.into_response());};
-        let period=if monthly{format!("{} sampai {}",esc(&start),esc(&end))}else{"Sekali bayar".into()};
-        let mut html=format!("<section><strong>{}</strong><p>{} · {period}</p><p>{}</p><table><tr><th>Rincian</th><th>Rupiah</th></tr>",esc(&name),esc(&kind),if paid{"Lunas"}else{"Belum lunas"});
-        let mut q=c.prepare("SELECT name,amount FROM lines WHERE bill=? ORDER BY id")?;
-        let mut rows=q.query([bill])?;
-        let mut sum=0_i64;
-        while let Some(r)=rows.next()?{let n:i64=r.get(1)?;sum+=n;write!(html,"<tr><td>{}</td><td>{n}</td></tr>",esc(&r.get::<_,String>(0)?)).unwrap();}
-        write!(html,"<tr><td>Diskon</td><td>{discount}</td></tr><tr><th>Total</th><th>{}</th></tr></table></section>",sum-discount).unwrap();
-        Ok(([(header::CACHE_CONTROL,"no-store")],page(&format!("Invoice #{bill}"),html)).into_response())
-    }).await
+    let html=app.query(move|c|crate::web::render_invoice(c,bill,Some(id),None)).await?;
+    Ok(([(header::CACHE_CONTROL,"no-store")],html).into_response())
 }

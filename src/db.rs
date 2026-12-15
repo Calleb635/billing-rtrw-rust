@@ -4,7 +4,7 @@ use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
-pub enum Error { Input(&'static str), Db(rusqlite::Error) }
+pub enum Error { Missing, Input(&'static str), Db(rusqlite::Error) }
 impl From<rusqlite::Error> for Error {
     fn from(value: rusqlite::Error) -> Self { Self::Db(value) }
 }
@@ -45,8 +45,11 @@ pub fn generate(c:&mut Connection, id:i64, period:&str)->Result<i64>{
         "SELECT p.name,p.price,p.kind,s.due_day FROM subscribers s JOIN plans p ON p.id=s.plan_id WHERE s.id=?",
         [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or(Error::Input("Pelanggan tidak ditemukan."))?;
     let start_month=if kind=="prabayar" {base} else {base-Months::new(1)};
-    let start=anchor(start_month,day);
-    let end=anchor(start_month+Months::new(1),day);
+    let (start,end)=if day==0 {
+        (base,(base+Months::new(1)).pred_opt().unwrap())
+    } else {
+        (anchor(start_month,day),anchor(start_month+Months::new(1),day))
+    };
     tx.execute("INSERT INTO bills(subscriber,period,kind,start,end) VALUES(?,?,?,?,?)",params![id,period,kind,start.to_string(),end.to_string()])?;
     let bill=tx.last_insert_rowid();
     tx.execute("INSERT INTO lines(bill,name,amount) VALUES(?,?,?)",params![bill,name,price])?;
@@ -149,6 +152,23 @@ mod one_time_tests {
         assert_eq!(db.query_row("SELECT active_until FROM subscribers",[],|r|r.get::<_,Option<String>>(0))?,None);
         assert_eq!(db.query_row("SELECT amount FROM lines WHERE bill=?",[id],|r|r.get::<_,i64>(0))?,8000);
         assert_ne!(id,generate(&mut db,1,"2027-01")?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+    #[test]
+    fn calendar_february_payment_ends_in_february()->Result<()>{
+        let mut c=Connection::open_in_memory()?;
+        init(&mut c)?;
+        c.execute_batch("INSERT INTO plans VALUES(1,'Kalender',1000,'prabayar');INSERT INTO subscribers VALUES(1,'A',1,0,NULL);")?;
+        for (period,end) in [("2027-02","2027-02-28"),("2028-02","2028-02-29")] {
+            let id=generate(&mut c,1,period)?;
+            pay(&mut c,id)?;
+            assert_eq!(c.query_row("SELECT active_until FROM subscribers",[],|r|r.get::<_,String>(0))?,end);
+        }
         Ok(())
     }
 }
