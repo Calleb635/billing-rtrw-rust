@@ -1,0 +1,15 @@
+[package]
+name = "billing-rtrw-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+chrono = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tower-http = { version = "0.6", features = ["auth", "validate-request"] }
+uuid = { version = "1", features = ["v4"] }
