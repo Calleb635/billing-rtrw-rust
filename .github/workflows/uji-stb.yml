@@ -1,0 +1,106 @@
+name: Simulasi STB ARM64 RAM 2 GiB
+on:
+  push:
+    branches: [test/stb-arm64-2g-4f2bfeb6]
+permissions:
+  contents: read
+jobs:
+  stb:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04']
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Siapkan Ubuntu ARM64 dan toolchain
+        run: |
+          docker run -d --name stb --platform linux/arm64 --memory 2g --memory-swap 2g --cpuset-cpus 0,1 -v "$PWD:/checkout:ro" ubuntu:${{ matrix.ubuntu }} sleep infinity
+          docker exec -i stb bash -eu <<'INSTALL'
+          . /etc/os-release
+          test "$(dpkg --print-architecture)" = arm64
+          test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
+          test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
+          echo "METRIC ubuntu=$VERSION_ID arch=$(uname -m) cores=$(nproc) memory_max=$(cat /sys/fs/cgroup/memory.max) swap_max=$(cat /sys/fs/cgroup/memory.swap.max)"
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl openssl
+          curl -fsS https://sh.rustup.rs -o /tmp/rustup.sh
+          sh /tmp/rustup.sh -y --profile minimal
+          /root/.cargo/bin/rustc --version
+          mkdir /billing
+          tar -C /checkout --exclude=.git -cf - . | tar -xf - -C /billing
+          INSTALL
+      - name: Build release dari awal dan ukur sumber daya
+        run: |
+          docker exec -i stb bash -eu <<'BUILD'
+          cd /billing
+          . /root/.cargo/env
+          start=$SECONDS
+          if cargo build --release --locked; then
+            echo "METRIC build=default seconds=$((SECONDS-start))"
+          else
+            cat /sys/fs/cgroup/memory.events
+            cargo clean
+            start=$SECONDS
+            cargo build --release --locked -j1
+            echo "METRIC build=serial-retry seconds=$((SECONDS-start))"
+          fi
+          echo "METRIC peak_through_build_bytes=$(cat /sys/fs/cgroup/memory.peak) oom_kill=$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events) binary_bytes=$(stat -c%s target/release/billing-rtrw-rust)"
+          du -sm /root/.cargo /root/.rustup /billing/target
+          BUILD
+      - name: Uji alur billing dan penggunaan memori aplikasi
+        run: |
+          docker exec -i stb bash -eu <<'HTTP'
+          cd /billing
+          export RUNNER_TEMP=/tmp
+          export BILLING_PASSWORD=$(openssl rand -hex 24)
+          export BILLING_DB="$RUNNER_TEMP/billing.db"
+          target/release/billing-rtrw-rust &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3001/health
+          url=http://localhost:3001/admin
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 401
+          auth=(-u "admin:$BILLING_PASSWORD")
+          curl -fsS "${auth[@]}" "$url" > /tmp/admin.html
+          token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' /tmp/admin.html)
+          test -n "$token"
+          post() {
+            local status
+            status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
+            test "$status" = 303
+          }
+          post plan 'name=Fiber&amount=100000&kind=prabayar'
+          post customer 'name=Uji&id=1&day=15'
+          post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
+          post generate 'id=1&period=2027-01'
+          post discount 'id=1&amount=5000'
+          post pay 'id=1'
+          curl -fsS "${auth[@]}" "$url/invoice/1" > /tmp/invoice.html
+          grep -Fq '105000' /tmp/invoice.html
+          grep -Fq 'Lunas' /tmp/invoice.html
+          status=$(curl -sS "${auth[@]}" -o /tmp/key -w '%{http_code}' -d "token=$token&id=1" "$url/portal-key")
+          test "$status" = 200
+          code=$(sed -n 's/.*<code>\([0-9a-f]*\)<\/code>.*/\1/p' /tmp/key)
+          test "${#code}" = 32
+          customer=http://localhost:3001/customer
+          curl -fsS -c /tmp/customer-session -d "code=$code" "$customer/login" >/dev/null
+          curl -fsS -b /tmp/customer-session "$customer/invoice/1" | grep -Fq '105000'
+          post customer 'name=Lain&id=1&day=12'
+          post generate 'id=2&period=2027-01'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/customer-session "$customer/invoice/2")" = 404
+
+          echo "METRIC app_rss_kib=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status) app_peak_rss_kib=$(awk '/^VmHWM:/{print $2}' /proc/$pid/status)"
+          kill "$pid"
+          wait "$pid" || true
+          target/release/billing-rtrw-rust &
+          pid=$!
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:3001/health >/dev/null
+          curl -fsS "${auth[@]}" "$url/invoice/1" -o /tmp/ulang
+          grep -Fq '105000' /tmp/ulang && grep -Fq 'Lunas' /tmp/ulang
+          echo "METRIC restart=ok"
+          HTTP
