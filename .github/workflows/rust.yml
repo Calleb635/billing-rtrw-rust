@@ -1,0 +1,47 @@
+name: Billing Rust
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  billing:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: cargo test
+      - run: cargo build
+      - name: Uji HTTP admin
+        shell: bash
+        run: |
+          export BILLING_PASSWORD=$(openssl rand -hex 24)
+          export BILLING_DB="$RUNNER_TEMP/billing.db"
+          target/debug/billing-rtrw-rust &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3001/health
+          url=http://localhost:3001/admin
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 401
+          auth=(-u "admin:$BILLING_PASSWORD")
+          curl -fsS "${auth[@]}" "$url" > /tmp/admin.html
+          token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' /tmp/admin.html)
+          test -n "$token"
+          post() {
+            local status
+            status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
+            test "$status" = 303
+          }
+          post plan 'name=Fiber&amount=100000&kind=prabayar'
+          post customer 'name=Uji&id=1&day=15'
+          post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
+          post generate 'id=1&period=2027-01'
+          post discount 'id=1&amount=5000'
+          post pay 'id=1'
+          curl -fsS "${auth[@]}" "$url/invoice/1" > /tmp/invoice.html
+          grep -F '105000' /tmp/invoice.html
+          grep -F 'Lunas' /tmp/invoice.html
