@@ -10,5 +10,5 @@ chrono = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
-tower-http = { version = "0.6", features = ["validate-request"] }
+tower-http = { version = "0.6", features = ["auth", "validate-request"] }
 uuid = { version = "1", features = ["v4"] }

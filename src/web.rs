@@ -34,6 +34,7 @@ pub async fn home(State(app):State<App>)->db::Result<Html<String>>{
     app.query(move|c|{
         let plans=options(c,"SELECT id,name FROM plans ORDER BY name")?;
         let subs=options(c,"SELECT id,name FROM subscribers ORDER BY name")?;
+        let items=options(c,"SELECT id,name FROM catalog ORDER BY name")?;
         let customer=format!("<label>Pelanggan<select name=id required>{subs}</select></label>");
         let mut body=String::from("<section><h2>Paket internet</h2>");
         body+=&form("plan",&token,"<label>Nama paket<input name=name required maxlength=100></label><label>Harga (Rp)<input type=number name=amount required min=0></label><label>Penagihan<select name=kind><option>prabayar</option><option>pascabayar</option></select></label>","Tambah paket");
@@ -41,6 +42,11 @@ pub async fn home(State(app):State<App>)->db::Result<Html<String>>{
         body+=&form("customer",&token,&format!("<label>Nama pelanggan<input name=name required maxlength=100></label><label>Paket<select name=id required>{plans}</select></label><label>Tanggal siklus<input name=day type=number min=1 max=31 required></label>"),"Daftarkan pelanggan");
         body+="</section><section><h2>Biaya tambahan pelanggan</h2>";
         body+=&form("charge",&token,&format!("{customer}<label>Nama biaya<input name=name required maxlength=100></label><label>Nominal (Rp)<input type=number name=amount min=1 required></label><label>Frekuensi<select name=kind><option>sekali</option><option>bulanan</option></select></label>"),"Tambah biaya");
+        body+="</section><section><h2>Katalog add-on dan layanan</h2>";
+        body+=&form("catalog",&token,"<label>Nama item<input name=name required maxlength=100></label><label>Jenis<select name=kind><option>addon</option><option>layanan</option></select></label><label>Harga satuan (Rp)<input type=number name=amount min=1 required></label>","Simpan item");
+        let selection=format!("{customer}<label>Item katalog<select name=item required>{items}</select></label><label>Jumlah<input type=number name=quantity min=1 max=9999 value=1 required></label>");
+        body+=&form("assign",&token,&format!("{selection}<label>Frekuensi<select name=kind><option>bulanan</option><option>sekali</option></select></label>"),"Tambahkan ke tagihan pelanggan");
+        body+=&form("once",&token,&format!("{selection}<label>Bulan tagihan<input type=month name=period required></label><input type=hidden name=request_key value='{}'>",uuid::Uuid::new_v4()),"Terbitkan invoice sekali bayar");
         body+="</section><section><h2>Terbitkan tagihan</h2>";
         body+=&form("generate",&token,&format!("{customer}<label>Periode<input type=month name=period required></label>"),"Terbitkan");
         body+="</section><section><h2>Daftar tagihan</h2><table><tr><th>Invoice</th><th>Pelanggan</th><th>Periode</th><th>Total (Rp)</th><th>Status</th></tr>";
@@ -56,20 +62,27 @@ pub async fn home(State(app):State<App>)->db::Result<Html<String>>{
 #[derive(Deserialize)]
 pub struct Edit {
     token:String, #[serde(default)] name:String, #[serde(default)] kind:String,
-    #[serde(default)] period:String, id:Option<i64>, amount:Option<i64>, day:Option<u32>
+    #[serde(default)] period:String, id:Option<i64>, amount:Option<i64>, day:Option<u32>, item:Option<i64>, quantity:Option<i64>, #[serde(default)] request_key:String
 }
 pub async fn change(State(app):State<App>,Path(action):Path<String>,Form(v):Form<Edit>)->db::Result<Redirect>{
     if &v.token!=app.token.as_ref(){return Err(Error::Input("Muat ulang formulir."));}
     let url=app.query(move|c|{
         let name=v.name.trim();
-        if matches!(action.as_str(),"customer"|"plan"|"charge") && (name.is_empty() || name.chars().count()>100){return Err(Error::Input("Periksa nama."));}
+        if matches!(action.as_str(),"customer"|"plan"|"charge"|"catalog") && (name.is_empty() || name.chars().count()>100){return Err(Error::Input("Periksa nama."));}
         let id=v.id.unwrap_or(0);
         let amount=v.amount.unwrap_or(-1);
-        if matches!(action.as_str(),"plan"|"charge") && !(0..=999999999).contains(&amount){return Err(Error::Input("Nominal di luar rentang."));}
+        if matches!(action.as_str(),"plan"|"charge"|"catalog") && !(0..=999999999).contains(&amount){return Err(Error::Input("Nominal di luar rentang."));}
         match action.as_str(){
             "plan"=>{c.execute("INSERT INTO plans(name,price,kind) VALUES(?,?,?)",params![name,amount,v.kind])?;}
             "customer"=>{c.execute("INSERT INTO subscribers(name,plan_id,due_day) VALUES(?,?,?)",params![name,id,v.day])?;}
             "charge"=>{c.execute("INSERT INTO charges(subscriber,name,amount,frequency) VALUES(?,?,?,?)",params![id,name,amount,v.kind])?;}
+            "catalog"=>{c.execute("INSERT INTO catalog(name,kind,price) VALUES(?,?,?)",params![name,v.kind,amount])?;}
+            "assign"=>{
+                let n=v.quantity.unwrap_or(0);
+                if !(1..=9999).contains(&n){return Err(Error::Input("Jumlah di luar rentang."));}
+                if c.execute("INSERT INTO charges(subscriber,name,amount,frequency) SELECT ?1,name || ' × ' || ?2,price*?2,?3 FROM catalog WHERE id=?4",params![id,n,v.kind,v.item])?!=1{return Err(Error::Input("Item tidak ditemukan."));}
+            }
+            "once"=>return Ok(format!("/admin/invoice/{}",db::issue_once(c,id,v.item.unwrap_or(0),v.quantity.unwrap_or(0),&v.period,&v.request_key)?)),
             "generate"=>return Ok(format!("/admin/invoice/{}",db::generate(c,id,&v.period)?)),
             "discount"=>{db::discount(c,id,amount)?;return Ok(format!("/admin/invoice/{id}"));}
             "pay"=>{db::pay(c,id)?;return Ok(format!("/admin/invoice/{id}"));}
@@ -82,8 +95,9 @@ pub async fn change(State(app):State<App>,Path(action):Path<String>,Form(v):Form
 pub async fn invoice(State(app):State<App>,Path(id):Path<i64>)->db::Result<Html<String>>{
     let token=app.token.clone();
     app.query(move|c|{
-        let (name,kind,start,end,discount,paid):(String,String,String,String,i64,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or(Error::Input("Tagihan tidak ditemukan."))?;
-        let mut body=format!("<section><strong>{}</strong><p>{} · {} sampai {}</p><p>{}</p><table><tr><th>Rincian</th><th>Rupiah</th></tr>",esc(&name),esc(&kind),esc(&start),esc(&end),if paid{"Lunas"}else{"Belum lunas"});
+        let (name,kind,start,end,discount,paid,monthly):(String,String,String,String,i64,bool,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or(Error::Input("Tagihan tidak ditemukan."))?;
+        let period=if monthly {format!("{} sampai {}",esc(&start),esc(&end))} else {"Tagihan sekali bayar".to_owned()};
+        let mut body=format!("<section><strong>{}</strong><p>{} · {period}</p><p>{}</p><table><tr><th>Rincian</th><th>Rupiah</th></tr>",esc(&name),esc(&kind),if paid{"Lunas"}else{"Belum lunas"});
         let mut stmt=c.prepare("SELECT name,amount FROM lines WHERE bill=? ORDER BY id")?;
         let mut rows=stmt.query([id])?;
         let mut total=0_i64;

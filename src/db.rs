@@ -40,7 +40,7 @@ fn anchor(month: NaiveDate, day:u32) -> NaiveDate {
 pub fn generate(c:&mut Connection, id:i64, period:&str)->Result<i64>{
     let base=month(period)?;
     let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if let Some(existing)=tx.query_row("SELECT id FROM bills WHERE subscriber=?1 AND period=?2",params![id,period],|r|r.get(0)).optional()? { return Ok(existing); }
+    if let Some(existing)=tx.query_row("SELECT id FROM bills WHERE subscriber=?1 AND period=?2 AND request_key IS NULL",params![id,period],|r|r.get(0)).optional()? { return Ok(existing); }
     let (name,price,kind,day):(String,i64,String,u32)=tx.query_row(
         "SELECT p.name,p.price,p.kind,s.due_day FROM subscribers s JOIN plans p ON p.id=s.plan_id WHERE s.id=?",
         [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or(Error::Input("Pelanggan tidak ditemukan."))?;
@@ -61,10 +61,10 @@ pub fn discount(c:&Connection,id:i64,amount:i64)->Result<()>{
 }
 pub fn pay(c:&mut Connection,id:i64)->Result<()>{
     let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let (sub,end,kind,paid):(i64,String,String,Option<String>)=tx.query_row("SELECT subscriber,end,kind,paid_at FROM bills WHERE id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or(Error::Input("Tagihan tidak ditemukan."))?;
+    let (sub,end,kind,paid,monthly):(i64,String,String,Option<String>,bool)=tx.query_row("SELECT subscriber,end,kind,paid_at,request_key IS NULL FROM bills WHERE id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?.ok_or(Error::Input("Tagihan tidak ditemukan."))?;
     if paid.is_none() {
         tx.execute("UPDATE bills SET paid_at=CURRENT_TIMESTAMP WHERE id=?",[id])?;
-        if kind=="prabayar" {tx.execute("UPDATE subscribers SET active_until=?1 WHERE id=?2 AND (active_until IS NULL OR active_until<?1)",params![end,sub])?;}
+        if monthly && kind=="prabayar" {tx.execute("UPDATE subscribers SET active_until=?1 WHERE id=?2 AND (active_until IS NULL OR active_until<?1)",params![end,sub])?;}
     }
     tx.commit()?;
     Ok(())
@@ -109,6 +109,46 @@ mod tests {
         let mut other=Connection::open_in_memory()?;
         other.execute("CREATE TABLE customers (id INTEGER)",[])?;
         assert!(init(&mut other).is_err());
+        Ok(())
+    }
+}
+
+pub fn issue_once(c:&mut Connection, subscriber:i64, item:i64, quantity:i64, period:&str, key:&str)->Result<i64>{
+    let first=month(period)?;
+    if uuid::Uuid::parse_str(key).is_err() || !(1..=9999).contains(&quantity) {
+        return Err(Error::Input("Jumlah atau kode formulir tidak valid."));
+    }
+    let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some((id,owner))=tx.query_row("SELECT id,subscriber FROM bills WHERE request_key=?",[key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional()? {
+        if owner!=subscriber {return Err(Error::Input("Formulir sudah digunakan."));}
+        return Ok(id);
+    }
+    let (name,price):(String,i64)=tx.query_row("SELECT name,price FROM catalog WHERE id=?",[item],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(Error::Input("Item tidak ditemukan."))?;
+    let kind:String=tx.query_row("SELECT p.kind FROM subscribers s JOIN plans p ON p.id=s.plan_id WHERE s.id=?",[subscriber],|r|r.get(0)).optional()?.ok_or(Error::Input("Pelanggan tidak ditemukan."))?;
+    tx.execute("INSERT INTO bills(subscriber,period,kind,start,end,request_key) VALUES(?,?,?,?,?,?)",params![subscriber,period,kind,first.to_string(),first.to_string(),key])?;
+    let id=tx.last_insert_rowid();
+    tx.execute("INSERT INTO lines(bill,name,amount) VALUES(?,?,?)",params![id,format!("{name} × {quantity}"),price.checked_mul(quantity).ok_or(Error::Input("Nominal terlalu besar."))?])?;
+    tx.commit()?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod one_time_tests {
+    use super::*;
+    #[test]
+    fn separate_invoice_is_idempotent_and_keeps_expiry() -> Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&mut db)?;
+        db.execute_batch("INSERT INTO plans VALUES(1,'Fiber',100000,'prabayar');
+            INSERT INTO subscribers VALUES(1,'A',1,15,NULL);
+            INSERT INTO catalog VALUES(1,'Kabel','addon',2000);")?;
+        let key=uuid::Uuid::new_v4().to_string();
+        let id=issue_once(&mut db,1,1,4,"2027-01",&key)?;
+        assert_eq!(id,issue_once(&mut db,1,1,4,"2027-01",&key)?);
+        pay(&mut db,id)?;
+        assert_eq!(db.query_row("SELECT active_until FROM subscribers",[],|r|r.get::<_,Option<String>>(0))?,None);
+        assert_eq!(db.query_row("SELECT amount FROM lines WHERE bill=?",[id],|r|r.get::<_,i64>(0))?,8000);
+        assert_ne!(id,generate(&mut db,1,"2027-01")?);
         Ok(())
     }
 }

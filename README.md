@@ -18,13 +18,13 @@ Buka `http://127.0.0.1:3001/admin` dan gunakan akun `admin` dengan sandi tersebu
 
 ## Alur admin
 
-Buat paket dan pelanggan, tetapkan tanggal siklus, lalu tambahkan biaya sebelum menerbitkan tagihan. Tagihan bulanan menyimpan harga dan rincian pada saat terbit. Menerbitkan ulang periode yang sama membuka invoice yang sudah ada. Diskon dalam rupiah dapat diubah sebelum pembayaran. Gunakan fungsi cetak browser pada halaman invoice untuk mencetak atau menyimpan PDF.
+Buat paket dan pelanggan, tetapkan tanggal siklus, lalu tambahkan biaya sebelum menerbitkan tagihan. Tagihan bulanan menyimpan harga dan rincian pada saat terbit. Menerbitkan ulang periode yang sama membuka invoice yang sudah ada. Item katalog dapat dipasang sebagai biaya per pelanggan atau diterbitkan pada invoice sekali bayar terpisah. Pembayaran invoice sekali bayar tidak memperpanjang masa aktif. Diskon dalam rupiah dapat diubah sebelum pembayaran. Gunakan fungsi cetak browser pada halaman invoice untuk mencetak atau menyimpan PDF.
 
 Periode prabayar dimulai pada tanggal siklus di bulan tagihan. Periode pascabayar berakhir pada tanggal siklus di bulan tagihan. Untuk tanggal 29–31 yang melampaui akhir bulan, aplikasi menggunakan hari terakhir bulan tersebut. Contoh prabayar dengan siklus 15 Januari berakhir 15 Februari. Pembayaran ulang bersifat idempoten.
 
 ## Status migrasi
 
-Basis data Rust memiliki skema tersendiri. Impor database lama dan kesetaraan penuh dengan aplikasi Node.js masih dalam pengembangan. Modul yang masih perlu dipindahkan mencakup portal pelanggan dan peran staf, penagihan otomatis, katalog bersama dan invoice sekali bayar terpisah, gateway pembayaran dan QRIS, RADIUS, MikroTik, ACS, OLT, WhatsApp, serta API Android. Pertahankan aplikasi lama untuk layanan operasional tersebut.
+Basis data Rust memiliki skema tersendiri. Impor database lama dan kesetaraan penuh dengan aplikasi Node.js masih dalam pengembangan. Modul yang masih perlu dipindahkan mencakup portal pelanggan dan peran staf, penagihan otomatis, gateway pembayaran dan QRIS, RADIUS, MikroTik, ACS, OLT, WhatsApp, serta API Android. Pertahankan aplikasi lama untuk layanan operasional tersebut.
 
 ## Verifikasi
 
