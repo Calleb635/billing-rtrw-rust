@@ -26,3 +26,6 @@ CREATE TABLE IF NOT EXISTS lines (
  amount INTEGER NOT NULL CHECK(amount>=0)
 );
 CREATE INDEX IF NOT EXISTS lines_bill ON lines(bill);
+CREATE TABLE IF NOT EXISTS portal_keys (
+ subscriber INTEGER PRIMARY KEY REFERENCES subscribers, digest BLOB NOT NULL UNIQUE
+);

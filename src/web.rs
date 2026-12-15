@@ -13,8 +13,8 @@ impl IntoResponse for Error {
         }
     }
 }
-fn esc(s:&str)->String {s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&#39;")}
-fn page(title:&str,body:String)->Html<String>{
+pub(crate) fn esc(s:&str)->String {s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&#39;")}
+pub(crate) fn page(title:&str,body:String)->Html<String>{
     Html(format!(r#"<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{}</style><main><header><a href="/admin">Billing RT/RW</a></header><h1>{title}</h1>{body}</main></html>"#, include_str!("style.css")))
 }
 fn form(action:&str,token:&str,fields:&str,label:&str)->String{
@@ -40,6 +40,8 @@ pub async fn home(State(app):State<App>)->db::Result<Html<String>>{
         body+=&form("plan",&token,"<label>Nama paket<input name=name required maxlength=100></label><label>Harga (Rp)<input type=number name=amount required min=0></label><label>Penagihan<select name=kind><option>prabayar</option><option>pascabayar</option></select></label>","Tambah paket");
         body+="</section><section><h2>Pelanggan baru</h2>";
         body+=&form("customer",&token,&format!("<label>Nama pelanggan<input name=name required maxlength=100></label><label>Paket<select name=id required>{plans}</select></label><label>Tanggal siklus<input name=day type=number min=1 max=31 required></label>"),"Daftarkan pelanggan");
+        body+="</section><section><h2>Akses portal pelanggan</h2>";
+        write!(body,"<form method='post' action='/admin/portal-key'><input type=hidden name=token value='{}'>{customer}<button>Terbitkan kode akses baru</button></form>",token).unwrap();
         body+="</section><section><h2>Biaya tambahan pelanggan</h2>";
         body+=&form("charge",&token,&format!("{customer}<label>Nama biaya<input name=name required maxlength=100></label><label>Nominal (Rp)<input type=number name=amount min=1 required></label><label>Frekuensi<select name=kind><option>sekali</option><option>bulanan</option></select></label>"),"Tambah biaya");
         body+="</section><section><h2>Katalog add-on dan layanan</h2>";

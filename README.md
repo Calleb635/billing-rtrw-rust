@@ -22,9 +22,13 @@ Buat paket dan pelanggan, tetapkan tanggal siklus, lalu tambahkan biaya sebelum 
 
 Periode prabayar dimulai pada tanggal siklus di bulan tagihan. Periode pascabayar berakhir pada tanggal siklus di bulan tagihan. Untuk tanggal 29–31 yang melampaui akhir bulan, aplikasi menggunakan hari terakhir bulan tersebut. Contoh prabayar dengan siklus 15 Januari berakhir 15 Februari. Pembayaran ulang bersifat idempoten.
 
+## Portal pelanggan
+
+Di panel admin, terbitkan kode akses untuk pelanggan lalu kirim kode secara pribadi. Pelanggan masuk di `/customer/login` untuk melihat masa aktif, daftar tagihan, dan invoice miliknya. Menerbitkan kode baru mencabut akses dengan kode lama. Gunakan HTTPS saat melayani pelanggan dari luar server.
+
 ## Status migrasi
 
-Basis data Rust memiliki skema tersendiri. Impor database lama dan kesetaraan penuh dengan aplikasi Node.js masih dalam pengembangan. Modul yang masih perlu dipindahkan mencakup portal pelanggan dan peran staf, penagihan otomatis, gateway pembayaran dan QRIS, RADIUS, MikroTik, ACS, OLT, WhatsApp, serta API Android. Pertahankan aplikasi lama untuk layanan operasional tersebut.
+Basis data Rust memiliki skema tersendiri. Impor database lama dan kesetaraan penuh dengan aplikasi Node.js masih dalam pengembangan. Modul yang masih perlu dipindahkan mencakup peran staf, penagihan otomatis, gateway pembayaran dan QRIS, RADIUS, MikroTik, ACS, OLT, WhatsApp, serta API Android. Pertahankan aplikasi lama untuk layanan operasional tersebut.
 
 ## Verifikasi
 

@@ -45,3 +45,13 @@ jobs:
           curl -fsS "${auth[@]}" "$url/invoice/1" > /tmp/invoice.html
           grep -F '105000' /tmp/invoice.html
           grep -F 'Lunas' /tmp/invoice.html
+          status=$(curl -sS "${auth[@]}" -o /tmp/key -w '%{http_code}' -d "token=$token&id=1" "$url/portal-key")
+          test "$status" = 200
+          code=$(sed -n 's/.*<code>\([0-9a-f]*\)<\/code>.*/\1/p' /tmp/key)
+          test "${#code}" = 32
+          customer=http://localhost:3001/customer
+          curl -fsS -c /tmp/customer-session -d "code=$code" "$customer/login" >/dev/null
+          curl -fsS -b /tmp/customer-session "$customer/invoice/1" | grep -F '105000'
+          post customer 'name=Lain&id=1&day=12'
+          post generate 'id=2&period=2027-01'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/customer-session "$customer/invoice/2")" = 404
