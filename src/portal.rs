@@ -41,7 +41,7 @@ pub async fn issue(State(app): State<App>, Form(v): Form<Issue>) -> db::Result<R
 pub async fn login_form() -> Html<String> {
     page("Masuk portal pelanggan","<form method=post action='/customer/login'><label>Kode akses<input name=code type=password required autocomplete=current-password></label><button>Masuk</button></form>".into())
 }
-async fn owner(app: &App, code: &str) -> db::Result<Option<i64>> {
+pub(crate) async fn owner(app: &App, code: &str) -> db::Result<Option<i64>> {
     if code.len() != 32 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
@@ -56,7 +56,7 @@ async fn owner(app: &App, code: &str) -> db::Result<Option<i64>> {
     })
     .await
 }
-fn cookie(headers: &HeaderMap) -> &str {
+pub(crate) fn cookie(headers: &HeaderMap) -> &str {
     headers
         .get(header::COOKIE)
         .and_then(|s| s.to_str().ok())

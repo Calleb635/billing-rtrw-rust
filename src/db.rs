@@ -32,12 +32,12 @@ pub fn init(c: &mut Connection) -> Result<()> {
         return Err(Error::Input("Gunakan database khusus billing Rust."));
     }
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 {
+    if version > 2 {
         return Err(Error::Input("Versi database lebih baru dari aplikasi."));
     }
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.pragma_update(None, "application_id", 1381257815)?;
-    tx.pragma_update(None, "user_version", 1)?;
+    tx.pragma_update(None, "user_version", 2)?;
     tx.commit()?;
     Ok(())
 }
@@ -100,11 +100,16 @@ pub fn generate(c: &mut Connection, id: i64, period: &str) -> Result<i64> {
     Ok(bill)
 }
 pub fn discount(c: &Connection, id: i64, amount: i64) -> Result<()> {
-    if amount<0 || c.execute("UPDATE bills SET discount=?1 WHERE id=?2 AND paid_at IS NULL AND ?1<=(SELECT sum(amount) FROM lines WHERE bill=?2)",params![amount,id])?!=1 {return Err(Error::Input("Periksa nominal diskon dan status tagihan."));}
+    if amount<0 || c.execute("UPDATE bills SET discount=?1 WHERE id=?2 AND NOT EXISTS (SELECT 1 FROM qris WHERE bill=?2 AND expires>unixepoch()) AND paid_at IS NULL AND ?1<=(SELECT sum(amount) FROM lines WHERE bill=?2)",params![amount,id])?!=1 {return Err(Error::Input("Periksa nominal diskon dan status tagihan."));}
     Ok(())
 }
 pub fn pay(c: &mut Connection, id: i64) -> Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    settle(&tx,id)?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn settle(tx:&Connection,id:i64)->Result<()> {
     let (sub, end, kind, paid, monthly): (i64, String, String, Option<String>, bool) = tx
         .query_row(
             "SELECT subscriber,end,kind,paid_at,request_key IS NULL FROM bills WHERE id=?",
@@ -122,7 +127,6 @@ pub fn pay(c: &mut Connection, id: i64) -> Result<()> {
             tx.execute("UPDATE subscribers SET active_until=?1 WHERE id=?2 AND (active_until IS NULL OR active_until<?1)",params![end,sub])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 

@@ -50,12 +50,12 @@ pub(crate) fn page(title: &str, body: String) -> Html<String> {
         include_str!("style.css")
     ))
 }
-fn form(action: &str, token: &str, fields: &str, label: &str) -> String {
+pub(crate) fn form(action: &str, token: &str, fields: &str, label: &str) -> String {
     format!(
         r#"<form method="post" action="/admin/action/{action}"><input type="hidden" name="token" value="{token}">{fields}<button>{label}</button></form>"#
     )
 }
-fn options(c: &Connection, sql: &str) -> db::Result<String> {
+pub(crate) fn options(c: &Connection, sql: &str) -> db::Result<String> {
     let mut stmt = c.prepare(sql)?;
     let mut out = String::new();
     for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
@@ -71,7 +71,8 @@ pub async fn home(State(app): State<App>) -> db::Result<Html<String>> {
         let subs=options(c,"SELECT id,name FROM subscribers ORDER BY name")?;
         let items=options(c,"SELECT id,name FROM catalog ORDER BY name")?;
         let customer=format!("<label>Pelanggan<select name=id required>{subs}</select></label>");
-        let mut body=String::from("<section><h2>Paket internet</h2>");
+        let mut body=crate::manage::summary(c)?;
+        body+="<section id=paket><h2>Paket internet</h2>";
         body+=&form("plan",&token,"<label>Nama paket<input name=name required maxlength=100></label><label>Harga (Rp)<input type=number name=amount required min=0></label><label>Penagihan<select name=kind><option>prabayar</option><option>pascabayar</option></select></label>","Tambah paket");
         body+="</section><section><h2>Pelanggan baru</h2>";
         body+=&form("customer",&token,&format!("<label>Nama pelanggan<input name=name required maxlength=100></label><label>Paket<select name=id required>{plans}</select></label><label>Tanggal siklus (0 = bulan kalender)<input name=day type=number min=0 max=31 value=0 required></label>"),"Daftarkan pelanggan");
@@ -86,7 +87,7 @@ pub async fn home(State(app): State<App>) -> db::Result<Html<String>> {
         body+=&form("once",&token,&format!("{selection}<label>Bulan tagihan<input type=month name=period required></label><input type=hidden name=request_key value='{}'>",uuid::Uuid::new_v4()),"Terbitkan invoice sekali bayar");
         body+="</section><section><h2>Terbitkan tagihan</h2>";
         body+=&form("generate",&token,&format!("{customer}<label>Periode<input type=month name=period required></label>"),"Terbitkan");
-        body+="</section><section><h2>Daftar tagihan</h2><table><tr><th>Invoice</th><th>Pelanggan</th><th>Periode</th><th>Total (Rp)</th><th>Status</th></tr>";
+        body+="</section><section id=tagihan><h2>Daftar tagihan</h2><table><tr><th>Invoice</th><th>Pelanggan</th><th>Periode</th><th>Total (Rp)</th><th>Status</th></tr>";
         let mut stmt=c.prepare("SELECT b.id,s.name,b.period,(SELECT sum(amount) FROM lines WHERE bill=b.id)-b.discount,b.paid_at IS NOT NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber ORDER BY b.period DESC,b.id DESC")?;
         let mut rows=stmt.query([])?;
         while let Some(r)=rows.next()?{
@@ -98,17 +99,24 @@ pub async fn home(State(app): State<App>) -> db::Result<Html<String>> {
 }
 #[derive(Deserialize)]
 pub struct Edit {
-    token: String,
+    pub(crate) token: String,
+    #[serde(default)] pub(crate) extra:String,
+    #[serde(default)] pub(crate) phone:String,
+    #[serde(default)] pub(crate) profile:String,
+    #[serde(default)] pub(crate) pool:String,
+    #[serde(default)] pub(crate) device:String,
+    pub(crate) flag:Option<u8>,
+    pub(crate) vip:Option<u8>,
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
     period: String,
-    id: Option<i64>,
-    amount: Option<i64>,
-    day: Option<u32>,
-    item: Option<i64>,
+    pub(crate) id: Option<i64>,
+    pub(crate) amount: Option<i64>,
+    pub(crate) day: Option<u32>,
+    pub(crate) item: Option<i64>,
     quantity: Option<i64>,
     #[serde(default)]
     request_key: String,
@@ -128,6 +136,10 @@ pub async fn change(
         let amount=v.amount.unwrap_or(-1);
         if matches!(action.as_str(),"plan"|"charge"|"catalog") && !(0..=999999999).contains(&amount){return Err(Error::Input("Nominal di luar rentang."));}
         match action.as_str(){
+            "company"|"edit_plan"|"edit_sub"|"delete_sub"|"delete_plan"|"access"|"remove_charge"|"job"|"voucher"|"credit"=>{
+                crate::manage::save(c,&action,&v)?;
+                return Ok("/admin/manage".into());
+            }
             "plan"=>{c.execute("INSERT INTO plans(name,price,kind) VALUES(?,?,?)",params![name,amount,v.kind])?;}
             "customer"=>{c.execute("INSERT INTO subscribers(name,plan_id,due_day) VALUES(?,?,?)",params![name,id,v.day])?;}
             "charge"=>{c.execute("INSERT INTO charges(subscriber,name,amount,frequency) VALUES(?,?,?,?)",params![id,name,amount,v.kind])?;}
@@ -195,6 +207,10 @@ pub(crate) fn render_invoice(
             "Simpan diskon",
         );
         body += &form("pay", token, &hidden, "Catat pembayaran lunas");
+    }
+    if !paid && std::env::var_os("QRIS_PAYLOAD").is_some() {
+        let url=if admin_token.is_some(){"/admin/qr"}else{"/customer/qr"};
+        write!(body,"<form method=post action='{url}/{id}'><button>Bayar dengan QRIS</button></form>").unwrap();
     }
     Ok(page(&format!("Invoice #{id}"), body))
 }
