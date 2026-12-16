@@ -17,6 +17,85 @@ curl -fsSL https://github.com/Calleb635/billing-rtrw-rust/releases/latest/downlo
 
 Paket berupa binary statis MUSL yang dibangun sebelum dipasang di STB. Untuk SNMP saja, sediakan `snmpget` dari paket `snmp`.
 
+## Uninstall total Billing RT/RW Rust
+
+Untuk Ubuntu atau Armbian yang dipasang dengan `install.sh`. **Penghapusan permanen** mencakup akun admin, pelanggan, tagihan, pembayaran, konfigurasi integrasi, dan seluruh isi direktori layanan. Jika router memakai RADIUS dari billing ini, siapkan pengganti sebelum menghentikan layanan agar pelanggan tetap bisa masuk.
+
+### 1. Periksa lokasi dan cadangkan bila perlu
+
+```bash
+sudo systemctl show billing-rtrw-rust -p FragmentPath -p DropInPaths -p WorkingDirectory
+sudo grep -E '^(BILLING_DB|RADIUS_USERS_FILE)=' /etc/billing-rtrw-rust.env || true
+sudo ls -la /var/lib/billing-rtrw-rust
+```
+
+Tanpa pengaturan khusus, database berada di `/var/lib/billing-rtrw-rust/data/billing-rust.db`. Periksa juga konfigurasi tambahan jika `DropInPaths` terisi. Catat lokasi berkas khusus sebelum menghapus konfigurasi. Pastikan akun dan grup `billing-rtrw-rust` hanya digunakan oleh layanan ini.
+
+Jika masih membutuhkan data, hentikan layanan dan buat arsip privat di luar direktori aplikasi. Lewati blok ini jika tidak ingin menyimpan salinan.
+
+```bash
+sudo systemctl stop billing-rtrw-rust &&
+sudo bash -ec '
+  umask 077
+  backup=$(mktemp /root/billing-rtrw-rust-XXXXXXXX.tar.gz)
+  tar -czf "$backup" -C / var/lib/billing-rtrw-rust etc/billing-rtrw-rust.env
+  tar -tzf "$backup" >/dev/null
+  echo "Arsip tersimpan di $backup"
+'
+```
+
+Arsip berisi data sensitif. Cadangkan berkas khusus di luar kedua lokasi tersebut secara terpisah.
+
+### 2. Hapus instalasi dan database
+
+Salin seluruh blok berikut ke terminal interaktif. Ketik `HAPUS BILLING` untuk melanjutkan. Jawaban lain membatalkan penghapusan.
+
+```bash
+sudo bash <<'UNINSTALL'
+set -euo pipefail
+name=billing-rtrw-rust
+data=/var/lib/billing-rtrw-rust
+unit=/etc/systemd/system/billing-rtrw-rust.service
+if [[ ! -f "$unit" || -L "$unit" || ! -d "$data" || -L "$data" ]]; then
+  echo "Instalasi standar tidak ditemukan. Periksa lokasi secara manual."
+  exit 1
+fi
+mounts=$(findmnt -rn -o TARGET)
+if grep -Eq '^/var/lib/billing-rtrw-rust(/|$)' <<<"$mounts"; then
+  echo "Ada volume terpasang di direktori data. Periksa isinya terlebih dahulu."
+  exit 1
+fi
+read -r -p "Hapus layanan dan semua data di $data? Ketik HAPUS BILLING untuk konfirmasi: " confirm </dev/tty
+[[ "$confirm" == "HAPUS BILLING" ]] || { echo "Dibatalkan."; exit 1; }
+systemctl disable --now "$name.service"
+if systemctl is-active --quiet "$name.service"; then exit 1; fi
+rm -f -- "$unit" /etc/billing-rtrw-rust.env \
+  /usr/local/bin/billing-rtrw-rust /usr/local/bin/billing-rtrw-rust.new
+rm -rf --one-file-system -- /etc/systemd/system/billing-rtrw-rust.service.d
+systemctl daemon-reload
+rm -rf --one-file-system -- "$data"
+if id -u "$name" >/dev/null 2>&1; then userdel "$name"; fi
+if getent group "$name" >/dev/null; then groupdel "$name"; fi
+echo "Instalasi standar dan database Billing RT/RW Rust telah dihapus."
+UNINSTALL
+```
+
+### 3. Periksa hasil dan bersihkan berkas tambahan
+
+```bash
+systemctl show billing-rtrw-rust.service -p LoadState -p ActiveState
+sudo test ! -e /var/lib/billing-rtrw-rust && echo "Direktori data sudah terhapus"
+```
+
+Hasil yang diharapkan adalah `LoadState=not-found` dan `ActiveState=inactive`. Jika ada file khusus, lakukan pemeriksaan berikut.
+
+- Untuk `BILLING_DB` di luar direktori layanan, hapus hanya file SQLite yang sudah dipastikan milik instalasi ini beserta akhiran `-wal`, `-shm`, dan `-journal` bila ada. Jangan hapus direktori induk bersama. Periksa juga berkas `RADIUS_USERS_FILE`.
+- Jika pernah melakukan `git clone` atau mengekstrak ZIP, periksa isi folder dan perubahan lokal terlebih dahulu. Contoh berikut hanya untuk salinan di `~/billing-rtrw-rust`. Keluar dari folder tersebut sebelum menghapusnya. Hapus juga unduhan installer dan arsip yang tidak diperlukan setelah memastikan lokasinya.
+  ```bash
+  cd "$HOME" && ls -la ./billing-rtrw-rust && rm -rI -- ./billing-rtrw-rust
+  ```
+- Simpan atau hapus cadangan sesuai kebutuhan. Log historis di jurnal sistem, paket bersama seperti SNMP, instalasi Node.js, dan konfigurasi MikroTik tidak disentuh.
+
 ## Build dari sumber
 
 Gunakan toolchain Rust stable, linker C dan perangkat build dasar. Pada Ubuntu 22.04 pasang `build-essential` dan Rust stable untuk arsitektur server. Dari direktori repo:
