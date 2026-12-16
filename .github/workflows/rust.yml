@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -39,7 +39,7 @@ jobs:
           echo "arch=$arch" >> "$GITHUB_ENV"
       - name: Simulasi perangkat 2 GiB tanpa swap
         run: |
-          for version in 22.04 24.04; do
+          for version in $(. /etc/os-release && echo "$VERSION_ID"); do
             docker run --rm --memory=2g --memory-swap=2g --cpuset-cpus=0,1 -v "$PWD:/repo:ro" "ubuntu:$version" bash -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends curl openssl ca-certificates python3
@@ -58,6 +58,14 @@ jobs:
       - name: Jalankan service non-root pada runner sementara
         run: |
           name=billing-rtrw-rust
+          . /etc/os-release
+          echo "FRESH $VERSION_ID $(uname -m)"
+          test ! -e /etc/$name.env
+          test ! -e /var/lib/$name
+          test ! -e /usr/local/bin/$name
+          if id "$name" >/dev/null 2>&1; then exit 1; fi
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
           mkdir mock
           cat > mock/curl <<'EOF'
           #!/bin/bash
@@ -65,14 +73,49 @@ jobs:
           cp "$FIXTURE/${!#}" "${!#}"
           EOF
           chmod +x mock/curl
-          printf '\n%s\n' "$(openssl rand -hex 24)" | sudo env FIXTURE="$PWD/dist" PATH="$PWD/mock:$PATH" script -qec 'bash install.sh' /dev/null >/dev/null
+          printf '\n%s\n' "$password" | sudo env FIXTURE="$PWD/dist" PATH="$PWD/mock:$PATH" script -qec 'bash install.sh' /dev/null >/dev/null
           if sudo grep -q '^BILLING_PASSWORD=' /etc/$name.env; then exit 1; fi
-          sudo bash dist/install.sh
+          zip -qj /tmp/package.zip dist/*
+          unzip -q /tmp/package.zip -d /tmp/install
+          cd /tmp/install
           curl -fsS http://127.0.0.1:3001/admin/login | grep -Fq 'Masuk sebagai admin'
           curl -fsS http://127.0.0.1:3001/health
           test "$(systemctl show -p User --value "$name")" = "$name"
+          test "$(sudo stat -c %a /etc/$name.env)" = 600
+          systemctl is-enabled "$name"
+          systemctl is-active "$name"
+          test "$(ps -o user:32= -p "$(systemctl show -p MainPID --value "$name")" | xargs)" = "$name"
+          url=http://127.0.0.1:3001/admin
+          curl -fsS -c session -d "user=admin&password=$password" "$url/login"
+          auth=(-b session)
+          curl -fsS "${auth[@]}" "$url" >admin.html
+          token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' admin.html)
+          test -n "$token"
+          post() {
+            local status
+            status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
+            test "$status" = 303
+          }
+          post plan 'name=Fiber&amount=100000&kind=prabayar'
+          post customer 'name=Uji&id=1&day=15'
+          post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
+          post generate 'id=1&period=2027-01'
+          post discount 'id=1&amount=5000'
+          post pay 'id=1'
+          echo "FRESH login and payment OK"
+          sudo systemctl restart "$name"
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "${auth[@]}" "$url/invoice/1" >invoice
+          grep -Fq '105000' invoice
+          grep -Fq 'Lunas' invoice
+          echo "FRESH restart OK"
+          sudo bash install.sh
+          curl -fsS "${auth[@]}" "$url/invoice/1" >invoice
+          grep -Fq '105000' invoice
+          grep -Fq 'Lunas' invoice
+          echo "FRESH reinstall OK"
           sudo systemctl stop "$name"
       - uses: actions/upload-artifact@v4
+        if: startsWith(matrix.os, 'ubuntu-24.04')
         with:
           name: billing-rtrw-rust-${{ env.arch }}
           path: dist/
