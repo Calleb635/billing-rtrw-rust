@@ -1,22 +1,70 @@
-name: Check Rust
-on: push
+name: Billing Rust
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: ubuntu-24.04
+  billing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: |
+      - name: Uji skema dan transaksi
+        run: |
           rustup default stable
-          cargo update --workspace
-          cargo fmt
-          python3 - <<'PY'
-          import pathlib, json
-          for path in [pathlib.Path('Cargo.lock'), *pathlib.Path('src').glob('*.rs')]:
-              for line in path.read_text().splitlines():
-                  print('SOURCE ' + json.dumps([str(path), line.encode().hex()]))
-          PY
-      - run: cargo test --locked
+          cargo fmt --check
+          bash -n install.sh
+          cargo test --locked
+      - name: Build Linux statis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          arch=$(uname -m)
+          target=$arch-unknown-linux-musl
+          rustup target add "$target"
+          cargo build --locked --release --target "$target"
+          mkdir dist
+          cp target/$target/release/billing-rtrw-rust dist/billing-rtrw-rust-$arch
+          cp install.sh billing-rtrw-rust.service dist/
+          cd dist
+          file billing-rtrw-rust-$arch
+          if readelf -l billing-rtrw-rust-$arch | grep -q INTERP; then exit 1; fi
+          sha256sum billing-rtrw-rust-$arch billing-rtrw-rust.service > SHA256SUMS
+          stat -c "METRIC binary_bytes=%s" billing-rtrw-rust-$arch
+          echo "arch=$arch" >> "$GITHUB_ENV"
+      - name: Simulasi perangkat 2 GiB tanpa swap
+        run: |
+          for version in 22.04 24.04; do
+            docker run --rm --memory=2g --memory-swap=2g --cpuset-cpus=0,1 -v "$PWD:/repo:ro" "ubuntu:$version" bash -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends curl openssl ca-certificates python3
+              test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
+              test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
+              . /etc/os-release
+              echo "METRIC $VERSION_ID $(uname -m) cpu=$(nproc)"
+              cd /repo/dist
+              sha256sum -c SHA256SUMS
+              bash /repo/tests/http.sh "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              python3 /repo/tests/devices.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              python3 /repo/tests/migration.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              cat /sys/fs/cgroup/memory.events
+            '
+          done
+      - name: Jalankan service non-root pada runner sementara
+        run: |
+          name=billing-rtrw-rust
+          sudo install -m 0600 /dev/null /etc/$name.env
+          printf 'BILLING_PASSWORD=%s\nBILLING_LISTEN=127.0.0.1:3001\n' "$(openssl rand -hex 24)" | sudo tee /etc/$name.env >/dev/null
+          sudo bash dist/install.sh
+          curl -fsS http://127.0.0.1:3001/health
+          test "$(systemctl show -p User --value "$name")" = "$name"
+          sudo systemctl stop "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: billing-rtrw-rust-${{ env.arch }}
+          path: dist/
