@@ -42,7 +42,7 @@ jobs:
           for version in 22.04 24.04; do
             docker run --rm --memory=2g --memory-swap=2g --cpuset-cpus=0,1 -v "$PWD:/repo:ro" "ubuntu:$version" bash -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends curl openssl ca-certificates
+              apt-get install -y --no-install-recommends curl openssl ca-certificates python3
               test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
               test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
               . /etc/os-release
@@ -50,6 +50,7 @@ jobs:
               cd /repo/dist
               sha256sum -c SHA256SUMS
               bash /repo/tests/http.sh "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              python3 /repo/tests/devices.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
               cat /sys/fs/cgroup/memory.events
             '
           done

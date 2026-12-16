@@ -57,7 +57,7 @@ pub struct Action {
     id: Option<i64>,
     request: Option<String>,
 }
-fn identity(c: &Connection, code: &str) -> Result<(i64, String, String, i64)> {
+pub(crate) fn identity(c: &Connection, code: &str) -> Result<(i64, String, String, i64)> {
     let hash = Sha256::digest(code.as_bytes()).to_vec();
     c.query_row(
         "SELECT id,name,role,balance FROM staff WHERE digest=?",

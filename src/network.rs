@@ -131,6 +131,19 @@ pub async fn panel(State(app): State<App>) -> Result<Html<String>> {
             if matches!(action,"disconnect"|"genie"){write!(body,"<label>Pelanggan<select name=id required>{subs}</select></label>").unwrap();}
             write!(body,"<button>{label}</button></form>").unwrap();
         }
+        if env::var_os("OLT_GATEWAY").is_some(){
+            let request=uuid::Uuid::new_v4();
+            write!(body,"<section><h2>Provision ONU</h2><form method=post action='/admin/provision'><input type=hidden name=token value='{token}'><input type=hidden name=request value='{request}'><label>Pelanggan<select name=id required>{subs}</select></label><label>Serial<input name=serial required></label><label>PON<input name=pon required></label><label>Profil<input name=profile required></label><button>Kirim ke gateway OLT</button></form></section>").unwrap();
+        }
+        body+="<section><h2>Inform ONU</h2><table><tr><th>SN</th><th>Vendor</th><th>Model</th><th>Terakhir (UTC)</th><th>Parameter</th></tr>";
+        let mut q=c.prepare("SELECT serial,vendor,model,last_seen,measurements FROM onu ORDER BY last_seen DESC")?;
+        let mut rows=q.query([])?;
+        while let Some(row)=rows.next()?{
+            body+="<tr>";
+            for col in 0..5{write!(body,"<td>{}</td>",esc(&row.get::<_,String>(col)?)).unwrap();}
+            body+="</tr>";
+        }
+        body+="</table></section>";
         Ok(page("Jaringan",body))
     }).await
 }
@@ -213,4 +226,48 @@ pub async fn command(
             esc(&data)
         ),
     ))
+}
+
+async fn reconcile(app: &App) -> Result<()> {
+    let changes=app.query(|c|{
+        c.execute("INSERT OR IGNORE INTO access_snapshot(subscriber,username,isolated) SELECT subscriber,username,0 FROM access_state WHERE username IS NOT NULL",[])?;
+        let mut q=c.prepare("SELECT v.subscriber,v.username,v.isolated FROM access_state v JOIN access_snapshot s ON s.subscriber=v.subscriber WHERE v.username IS NOT NULL AND (v.isolated!=s.isolated OR s.username!=v.username) AND s.retry<=unixepoch() LIMIT 30")?;
+        Ok(q.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }).await?;
+    for (id, name, isolated) in changes {
+        let ok = matches!(
+            tokio::time::timeout(Duration::from_secs(8), router("disconnect", &name)).await,
+            Ok(Ok(_))
+        );
+        app.query(move |c| {
+            if ok {
+                c.execute(
+                    "UPDATE access_snapshot SET username=?, isolated=?,retry=0 WHERE subscriber=?",
+                    rusqlite::params![name, isolated, id],
+                )?;
+            } else {
+                c.execute(
+                    "UPDATE access_snapshot SET retry=unixepoch()+300 WHERE subscriber=?",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+        if !ok {
+            return Err(unavailable());
+        }
+    }
+    Ok(())
+}
+pub async fn monitor(app: App) {
+    loop {
+        let delay = if let Err(e) = reconcile(&app).await {
+            eprintln!("Sinkronisasi sesi ditunda: {e:?}");
+            300
+        } else {
+            5
+        };
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+    }
 }

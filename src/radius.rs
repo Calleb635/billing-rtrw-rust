@@ -2,6 +2,7 @@ use crate::{
     App,
     db::{Error, Result},
 };
+use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
 use rusqlite::OptionalExtension;
 use std::{env, net::IpAddr};
@@ -49,11 +50,49 @@ fn pap_matches(encrypted: &[u8], secret: &[u8], auth: &[u8], password: &str) -> 
     }
     bool::from(clear.as_slice().ct_eq(password.as_bytes()))
 }
+fn verify_message(req: &[u8], secret: &[u8]) -> bool {
+    let mut pos = 20;
+    let mut offset = None;
+    while pos < req.len() {
+        let Some(&len) = req.get(pos + 1) else {
+            return false;
+        };
+        if len < 2 || pos + len as usize > req.len() {
+            return false;
+        }
+        if req[pos] == 80 {
+            if len != 18 || offset.is_some() {
+                return false;
+            }
+            offset = Some(pos + 2);
+        }
+        pos += len as usize;
+    }
+    let Some(start) = offset else {
+        return env::var("RADIUS_LEGACY").as_deref() == Ok("1");
+    };
+    let mut mac = Hmac::<Md5>::new_from_slice(secret).unwrap();
+    mac.update(&req[..start]);
+    mac.update(&[0; 16]);
+    mac.update(&req[start + 16..]);
+    mac.verify_slice(&req[start..start + 16]).is_ok()
+}
 fn response(code: u8, request: &[u8], attrs: &[u8], secret: &[u8]) -> Vec<u8> {
     let mut out = vec![code, request[1]];
-    out.extend_from_slice(&((20 + attrs.len()) as u16).to_be_bytes());
+    let signed = code == 2 || code == 3;
+    let len = 20 + attrs.len() + if signed { 18 } else { 0 };
+    out.extend_from_slice(&(len as u16).to_be_bytes());
     out.extend_from_slice(&request[4..20]);
+    if signed {
+        out.extend_from_slice(&[80, 18]);
+        out.extend_from_slice(&[0; 16]);
+    }
     out.extend_from_slice(attrs);
+    if signed {
+        let mut mac = Hmac::<Md5>::new_from_slice(secret).unwrap();
+        mac.update(&out);
+        out[22..38].copy_from_slice(&mac.finalize().into_bytes());
+    }
     let digest = Md5::new()
         .chain_update(&out)
         .chain_update(secret)
@@ -62,7 +101,11 @@ fn response(code: u8, request: &[u8], attrs: &[u8], secret: &[u8]) -> Vec<u8> {
     out
 }
 pub fn isolated(c: &rusqlite::Connection, id: i64) -> Result<bool> {
-    Ok(c.query_row("SELECT a.suspended OR (NOT a.vip AND s.active_until IS NOT NULL AND s.active_until<date('now','+7 hours')) FROM access a JOIN subscribers s ON s.id=a.subscriber WHERE s.id=?",[id],|r|r.get(0))?)
+    Ok(c.query_row(
+        "SELECT isolated FROM access_state WHERE subscriber=?",
+        [id],
+        |r| r.get(0),
+    )?)
 }
 fn accept_attrs(profile: &str, pool: &str) -> Result<Vec<u8>> {
     let mut attrs = Vec::new();
@@ -150,13 +193,24 @@ async fn serve(
             }).await.is_err(){continue;}
             response(5, req, &[], secret)
         } else {
-            if req[0] != 1 || attribute(fields, 79).is_some() || attribute(fields, 80).is_some() {
+            if req[0] != 1 || attribute(fields, 79).is_some() || !verify_message(req, secret) {
                 continue;
             }
-            let valid = users
-                .get(&username)
-                .zip(attribute(fields, 2))
-                .is_some_and(|(pass, encrypted)| pap_matches(encrypted, secret, &req[4..20], pass));
+            let valid = users.get(&username).is_some_and(|pass| {
+                match (attribute(fields, 2), attribute(fields, 3)) {
+                    (Some(value), None) => pap_matches(value, secret, &req[4..20], pass),
+                    (None, Some(chap)) if chap.len() == 17 && !pass.is_empty() => {
+                        let challenge = attribute(fields, 60).unwrap_or(&req[4..20]);
+                        let expected = Md5::new()
+                            .chain_update(&chap[..1])
+                            .chain_update(pass.as_bytes())
+                            .chain_update(challenge)
+                            .finalize();
+                        bool::from(chap[1..].ct_eq(expected.as_slice()))
+                    }
+                    _ => false,
+                }
+            });
             let attrs = if valid {
                 app.query(move |c| {
                     let (id, profile, pool): (i64, String, String) = c

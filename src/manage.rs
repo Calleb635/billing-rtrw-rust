@@ -14,7 +14,7 @@ pub fn summary(c: &Connection) -> Result<String> {
         })?;
     let (customers,bills,unpaid,received):(i64,i64,i64,i64)=c.query_row("SELECT (SELECT count(*) FROM subscribers),count(*),coalesce(sum(paid_at IS NULL),0),coalesce(sum(CASE WHEN paid_at IS NOT NULL THEN (SELECT sum(amount) FROM lines WHERE bill=b.id)-discount ELSE 0 END),0) FROM bills b",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     let mut s = format!(
-        "<nav data-theme='{}'><strong>{}</strong><a href='/admin/manage'>Pengaturan & pelanggan</a><a href='#tagihan'>Tagihan</a><a href='/admin/team'>Tim</a><a href='/admin/network'>Jaringan</a></nav><div class=metrics>",
+        "<nav data-theme='{}'><strong>{}</strong><a href='/admin/setup'>Penyiapan</a><a href='/admin/manage'>Pengaturan & pelanggan</a><a href='#tagihan'>Tagihan</a><a href='/admin/team'>Tim</a><a href='/admin/network'>Jaringan</a></nav><div class=metrics>",
         esc(&theme),
         esc(&company)
     );

@@ -99,6 +99,9 @@ pub async fn dashboard(State(app): State<App>, headers: HeaderMap) -> db::Result
             write!(html,"<tr><td><a href='/customer/invoice/{bill}'>#{bill}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>",esc(&r.get::<_,String>(1)?),r.get::<_,i64>(2)?,if r.get::<_,bool>(3)?{"Lunas"}else{"Belum lunas"}).unwrap();
         }
         html+="</table></section><form method=post action='/customer/logout'><button>Keluar</button></form>";
+        if std::env::var_os("GENIEACS_URL").is_some(){
+            html+="<section><h2>Modem</h2><form method=post action='/customer/device'><label>Nama WiFi<input name=value minlength=1 maxlength=32 required></label><button name=action value=ssid>Simpan SSID</button></form><form method=post action='/customer/device'><label>Sandi WiFi<input type=password name=value minlength=8 maxlength=63 required></label><button name=action value=key>Simpan sandi</button></form><form method=post action='/customer/device'><button name=action value=reboot>Reboot ONU</button></form></section>";
+        }
         Ok(([(header::CACHE_CONTROL,"no-store")],page("Tagihan saya",html)).into_response())
     }).await
 }
