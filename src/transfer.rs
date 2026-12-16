@@ -141,28 +141,49 @@ pub fn import(c: &mut Connection, mode: &str, path: &Path) -> Result<()> {
                 ],
             )?;
         }
-        let mut q=old.prepare("SELECT id,customer_id,period_year,period_month,amount,status,paid_at,billing_kind FROM invoices")?;
+        let mut q=old.prepare("SELECT * FROM invoices")?;
         let mut rows = q.query([])?;
         while let Some(r) = rows.next()? {
-            let id: i64 = r.get(0)?;
-            let period = format!("{:04}-{:02}", r.get::<_, i32>(2)?, r.get::<_, u32>(3)?);
-            let first = chrono::NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d")
-                .map_err(|_| Error::Input("Periode lama tidak valid."))?;
-            let end = (first + chrono::Months::new(1)).pred_opt().unwrap();
-            let paid = match r.get::<_, String>(5)?.as_str() {
-                "paid" => Some(
-                    r.get::<_, Option<String>>(6)?
-                        .unwrap_or_else(|| "Lunas sebelum impor".into()),
-                ),
-                "unpaid" => None,
-                _ => return Err(Error::Input("Status invoice lama perlu pemeriksaan.")),
-            };
-            let key = (r.get::<_, String>(7)? == "one_time").then(|| format!("legacy-{id}"));
-            tx.execute("INSERT INTO bills(id,subscriber,period,kind,start,end,paid_at,request_key) VALUES(?1,?2,?3,(SELECT p.kind FROM plans p JOIN subscribers s ON p.id=s.plan_id WHERE s.id=?2),?4,?5,?6,?7)",params![id,r.get::<_,i64>(1)?,period,first.to_string(),end.to_string(),paid,key])?;
-            tx.execute(
-                "INSERT INTO lines(bill,name,amount) VALUES(?,'Total dari billing lama',?)",
-                params![id, r.get::<_, i64>(4)?],
-            )?;
+            let id:i64=r.get("id")?;
+let mut obj=serde_json::Map::new();
+for name in r.as_ref().column_names(){
+use rusqlite::types::Value;
+let value=match r.get::<_,Value>(name)?{
+Value::Null=>serde_json::Value::Null,Value::Integer(n)=>n.into(),Value::Real(n)=>n.into(),Value::Text(s)=>s.into(),Value::Blob(v)=>serde_json::json!(v)};
+obj.insert(name.into(),value);
+}
+let snapshot=serde_json::Value::Object(obj);
+tx.execute("INSERT INTO legacy_invoices VALUES(?,?)",params![id,snapshot.to_string()])?;
+let period=format!("{:04}-{:02}",r.get::<_,i32>("period_year")?,r.get::<_,u32>("period_month")?);
+let first=chrono::NaiveDate::parse_from_str(&format!("{period}-01"),"%Y-%m-%d").map_err(|_|Error::Input("Periode tidak valid."))?;
+let end=(first+chrono::Months::new(1)).pred_opt().unwrap();
+let paid=match r.get::<_,String>("status")?.as_str(){
+"paid"=>Some(r.get::<_,Option<String>>("paid_at")?.unwrap_or_else(||"Lunas sebelum impor".into())),
+"unpaid"=>None,"cancelled"|"canceled"|"void"=>continue,
+_=>return Err(Error::Input("Status invoice lama perlu pemeriksaan."))};
+let key=match snapshot["billing_kind"].as_str().unwrap_or("monthly"){
+"one_time"=>Some(format!("legacy-{id}")),"monthly"=>None,_=>return Err(Error::Input("Jenis tagihan tidak dikenal."))};
+let kind=match snapshot["package_billing_type"].as_str(){
+Some("prepaid"|"prabayar")=>Some("prabayar"),Some("postpaid"|"pascabayar")=>Some("pascabayar"),_=>None};
+tx.execute("INSERT INTO bills(id,subscriber,period,kind,start,end,paid_at,request_key) VALUES(?1,?2,?3,coalesce(?8,(SELECT p.kind FROM plans p JOIN subscribers s ON p.id=s.plan_id WHERE s.id=?2)),?4,?5,?6,?7)",params![id,r.get::<_,i64>("customer_id")?,period,first.to_string(),end.to_string(),paid,key,kind])?;
+let net:i64=r.get("amount")?;
+let bad=||Error::Input("Rincian atau total tagihan lama tidak cocok. Impor dibatalkan.");
+let items:Vec<serde_json::Value>=match snapshot["line_items"].as_str().map(str::trim){
+None|Some("")=>vec![],Some(s)=>serde_json::from_str(s).map_err(|_|bad())?};
+let(mut gross,mut discount)=(0i64,0i64);
+for item in items{
+let amount=item["amount"].as_i64().ok_or_else(bad)?;
+if item["kind"]=="admin_discount" && amount<=0{discount=discount.checked_sub(amount).ok_or_else(bad)?;continue}
+if amount<0{return Err(bad())}
+gross=gross.checked_add(amount).ok_or_else(bad)?;
+let name=item["name"].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(bad)?;
+tx.execute("INSERT INTO lines(bill,name,amount) VALUES(?,?,?)",params![id,name,amount])?;
+}
+if net<0{return Err(bad())}
+if gross==0 && discount==0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM lines WHERE bill=?)",[id],|r|r.get::<_,bool>(0))?{
+tx.execute("INSERT INTO lines(bill,name,amount) VALUES(?,'Total dari billing lama',?)",params![id,net])?;
+}else if gross-discount!=net{return Err(bad())}
+tx.execute("UPDATE bills SET discount=? WHERE id=?",params![discount,id])?;
         }
     }
     tx.commit()?;

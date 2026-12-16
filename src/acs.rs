@@ -10,13 +10,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use std::env;
 use tower_http::validate_request::ValidateRequestHeaderLayer;
 pub fn routes() -> std::result::Result<Router<App>, Box<dyn std::error::Error>> {
-    let Ok(user) = env::var("ACS_USER") else {
+    let Ok(user) = crate::config::var("ACS_USER") else {
         return Ok(Router::new());
     };
-    let pass = env::var("ACS_PASSWORD")?;
+    let pass = crate::config::var("ACS_PASSWORD")?;
     if user.is_empty() || pass.len() < 16 {
         return Err("Periksa akses ACS".into());
     }

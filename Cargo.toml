@@ -1,6 +1,6 @@
 [package]
 name = "billing-rtrw-rust"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -21,3 +21,5 @@ subtle = "2"
 csv = "1"
 hmac = "0.12"
 roxmltree = "0.20"
+
+argon2 = "0.5"

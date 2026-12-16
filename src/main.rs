@@ -1,3 +1,5 @@
+mod auth;
+mod config;
 mod acs;
 mod db;
 mod manage;
@@ -15,7 +17,6 @@ use axum::{
     routing::{get, post},
 };
 use std::{path::PathBuf, sync::Arc};
-use tower_http::validate_request::ValidateRequestHeaderLayer;
 
 #[derive(Clone)]
 struct App {
@@ -35,14 +36,8 @@ impl App {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let user = std::env::var("BILLING_ADMIN").unwrap_or_else(|_| "admin".into());
-    let pass = std::env::var("BILLING_PASSWORD")
-        .map_err(|_| "Tetapkan BILLING_PASSWORD sebelum menjalankan server.")?;
-    if pass.len() < 12 || user.is_empty() || user.contains(':') {
-        return Err("Nama admin atau sandi tidak valid (minimal 12 byte).".into());
-    }
     let path = PathBuf::from(
-        std::env::var_os("BILLING_DB").unwrap_or_else(|| "data/billing-rust.db".into()),
+        crate::config::var_os("BILLING_DB").unwrap_or_else(|| "data/billing-rust.db".into()),
     );
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
@@ -65,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Impor selesai.");
         return Ok(());
     }
+    app.query(auth::init).await.map_err(|e|format!("Admin: {e:?}"))?;
     let routes = Router::new()
         .route(
             "/",
@@ -82,7 +78,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/setup", get(operations::setup))
         .route("/admin/network", get(network::panel))
         .route("/admin/network/{action}", post(network::command))
-        .layer(ValidateRequestHeaderLayer::basic(&user, &pass))
+        .route("/admin/logout",post(auth::logout))
+.route("/admin/password",post(auth::password))
+.route("/admin/integrations",post(config::save))
+.layer(axum::middleware::from_fn_with_state(app.clone(),auth::require))
+.route("/admin/login",get(auth::page).post(auth::login))
         .route("/customer", get(portal::dashboard))
         .route(
             "/customer/login",
@@ -100,13 +100,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(|| async { "ok" }))
         .merge(acs::routes()?)
         .with_state(app.clone());
-    let address = std::env::var("BILLING_LISTEN").unwrap_or_else(|_| "127.0.0.1:3001".into());
+    let address = crate::config::var("BILLING_LISTEN").unwrap_or_else(|_| "127.0.0.1:3001".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     radius::start(app.clone()).await?;
     operations::isolation(app.clone()).await?;
-    if std::env::var("ROS_AUTO_DISCONNECT").as_deref() == Ok("1") {
-        if std::env::var("ISOLIR_POOL").unwrap_or_default().is_empty()
-            || std::env::var_os("RADIUS_BIND").is_none()
+    if crate::config::var("ROS_AUTO_DISCONNECT").as_deref() == Ok("1") {
+        if crate::config::var("ISOLIR_POOL").unwrap_or_default().is_empty()
+            || crate::config::var_os("RADIUS_BIND").is_none()
         {
             return Err("Atur ISOLIR_POOL dan RADIUS_BIND untuk pemutusan otomatis".into());
         }

@@ -14,13 +14,13 @@ use axum::{
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{env, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 use subtle::ConstantTimeEq;
 fn unavailable() -> Error {
     Error::Input("Periksa konfigurasi dan respons layanan.")
 }
 fn setting(name: &str) -> Result<String> {
-    env::var(name)
+    crate::config::var(name)
         .ok()
         .filter(|v| !v.is_empty())
         .ok_or_else(unavailable)
@@ -32,7 +32,7 @@ fn client() -> Result<reqwest::Client> {
         .build()
         .map_err(|_| unavailable())
 }
-pub async fn setup() -> Html<String> {
+pub async fn setup(State(app):State<App>) -> Result<Html<String>> {
     let mut s = String::new();
     for (title, link, vars) in [
         (
@@ -65,7 +65,8 @@ pub async fn setup() -> Html<String> {
         }
         s += "</section>";
     }
-    page("Penyiapan ISP", s)
+    s+=&crate::config::form(&app).await?;
+    Ok(page("Penyiapan ISP", s))
 }
 #[derive(Deserialize)]
 pub struct Provision {
@@ -254,7 +255,7 @@ pub async fn work(State(app): State<App>, headers: HeaderMap) -> Result<Json<Val
     }).await
 }
 pub async fn isolation(app: App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let Ok(addr) = env::var("ISOLIR_LISTEN") else {
+    let Ok(addr) = crate::config::var("ISOLIR_LISTEN") else {
         return Ok(());
     };
     let tcp = tokio::net::TcpListener::bind(addr).await?;

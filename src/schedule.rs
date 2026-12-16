@@ -3,7 +3,7 @@ use crate::{
     db::{self, Result},
 };
 use chrono::{Datelike, Months, NaiveDate, Timelike};
-use std::{env, time::Duration};
+use std::{time::Duration};
 
 fn prepare(
     c: &mut rusqlite::Connection,
@@ -49,9 +49,9 @@ async fn tick(app: &App) -> Result<()> {
     }
     let list = app.query(move |c| prepare(c, now.date_naive())).await?;
     if let (Ok(url), Ok(key), Ok(sender)) = (
-        env::var("MPWA_URL"),
-        env::var("MPWA_KEY"),
-        env::var("MPWA_SENDER"),
+        crate::config::var("MPWA_URL"),
+        crate::config::var("MPWA_KEY"),
+        crate::config::var("MPWA_SENDER"),
     ) {
         let client = reqwest::Client::new();
         for (id, number, due, days) in list {

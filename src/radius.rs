@@ -5,7 +5,7 @@ use crate::{
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
 use rusqlite::OptionalExtension;
-use std::{env, net::IpAddr};
+use std::{net::IpAddr};
 use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
 
@@ -69,7 +69,7 @@ fn verify_message(req: &[u8], secret: &[u8]) -> bool {
         pos += len as usize;
     }
     let Some(start) = offset else {
-        return env::var("RADIUS_LEGACY").as_deref() == Ok("1");
+        return crate::config::var("RADIUS_LEGACY").as_deref() == Ok("1");
     };
     let mut mac = Hmac::<Md5>::new_from_slice(secret).unwrap();
     mac.update(&req[..start]);
@@ -222,11 +222,11 @@ async fn serve(
                         .optional()?
                         .ok_or(Error::Missing)?;
                     if isolated(c, id)? {
-                        let pool = env::var("ISOLIR_POOL")
+                        let pool = crate::config::var("ISOLIR_POOL")
                             .ok()
                             .filter(|s| !s.is_empty())
                             .ok_or(Error::Missing)?;
-                        accept_attrs(&env::var("ISOLIR_PROFILE").unwrap_or_default(), &pool)
+                        accept_attrs(&crate::config::var("ISOLIR_PROFILE").unwrap_or_default(), &pool)
                     } else {
                         accept_attrs(&profile, &pool)
                     }
@@ -245,17 +245,17 @@ async fn serve(
     }
 }
 pub async fn start(app: App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let Ok(bind) = env::var("RADIUS_BIND") else {
+    let Ok(bind) = crate::config::var("RADIUS_BIND") else {
         return Ok(());
     };
     let ip: IpAddr = bind.parse()?;
-    let nas: IpAddr = env::var("RADIUS_NAS")?.parse()?;
-    let secret = env::var("RADIUS_SECRET")?;
+    let nas: IpAddr = crate::config::var("RADIUS_NAS")?.parse()?;
+    let secret = crate::config::var("RADIUS_SECRET")?;
     if secret.len() < 16 {
         return Err("RADIUS_SECRET minimal 16 byte".into());
     }
     let users: std::collections::HashMap<String, String> =
-        serde_json::from_slice(&std::fs::read(env::var("RADIUS_USERS_FILE")?)?)?;
+        serde_json::from_slice(&std::fs::read(crate::config::var("RADIUS_USERS_FILE")?)?)?;
     for (port, acct) in [(1812, false), (1813, true)] {
         let socket = UdpSocket::bind((ip, port)).await?;
         tokio::spawn(serve(

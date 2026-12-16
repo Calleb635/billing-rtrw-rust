@@ -72,6 +72,7 @@ pub async fn home(State(app): State<App>) -> db::Result<Html<String>> {
         let items=options(c,"SELECT id,name FROM catalog ORDER BY name")?;
         let customer=format!("<label>Pelanggan<select name=id required>{subs}</select></label>");
         let mut body=crate::manage::summary(c)?;
+        body+=&format!("<form method=post action='/admin/logout'><a href='/admin/setup'>Integrasi dan sandi</a><input type=hidden name=token value='{token}'><button>Keluar</button></form>");
         body+="<section id=paket><h2>Paket internet</h2>";
         body+=&form("plan",&token,"<label>Nama paket<input name=name required maxlength=100></label><label>Harga (Rp)<input type=number name=amount required min=0></label><label>Penagihan<select name=kind><option>prabayar</option><option>pascabayar</option></select></label>","Tambah paket");
         body+="</section><section><h2>Pelanggan baru</h2>";
@@ -177,7 +178,8 @@ pub(crate) fn render_invoice(
 ) -> db::Result<Html<String>> {
     let (name,kind,start,end,discount,paid,monthly):(String,String,String,String,i64,bool,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?1 AND (?2 IS NULL OR b.subscriber=?2)",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or(Error::Missing)?;
     let period = if monthly {
-        format!("{} sampai {}", esc(&start), esc(&end))
+        let usage:Option<String>=c.query_row("SELECT nullif(json_extract(snapshot,'$.usage_period'),'') FROM legacy_invoices WHERE id=?",[id],|r|r.get(0)).optional()?.flatten();
+usage.map(|u|esc(&u)).unwrap_or_else(||format!("{} sampai {}", esc(&start), esc(&end)))
     } else {
         "Tagihan sekali bayar".to_owned()
     };
@@ -213,7 +215,7 @@ pub(crate) fn render_invoice(
         );
         body += &form("pay", token, &hidden, "Catat pembayaran lunas");
     }
-    if !paid && std::env::var_os("QRIS_PAYLOAD").is_some() {
+    if !paid && crate::config::var_os("QRIS_PAYLOAD").is_some() {
         let url = if admin_token.is_some() {
             "/admin/qr"
         } else {
