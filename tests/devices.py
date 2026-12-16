@@ -92,8 +92,8 @@ def radius(pool):
 
 
 def exercise():
-    import http.cookiejar
-    jar = http.cookiejar.CookieJar()
+    from http.cookiejar import CookieJar
+    jar = CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     with opener.open(url+"/admin/login", urllib.parse.urlencode(dict(user="admin",password=os.environ["BILLING_PASSWORD"])).encode()) as response:
         assert response.geturl()==url+"/admin"
