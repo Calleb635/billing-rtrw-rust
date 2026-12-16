@@ -1,0 +1,20 @@
+[Unit]
+Description=Billing RT/RW Rust
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=billing-rtrw-rust
+Group=billing-rtrw-rust
+WorkingDirectory=/var/lib/billing-rtrw-rust
+EnvironmentFile=/etc/billing-rtrw-rust.env
+ExecStart=/usr/local/bin/billing-rtrw-rust
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/billing-rtrw-rust
+UMask=0077
+[Install]
+WantedBy=multi-user.target
