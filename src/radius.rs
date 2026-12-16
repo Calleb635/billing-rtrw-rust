@@ -5,7 +5,7 @@ use crate::{
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
 use rusqlite::OptionalExtension;
-use std::{net::IpAddr};
+use std::net::IpAddr;
 use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
 
@@ -226,7 +226,10 @@ async fn serve(
                             .ok()
                             .filter(|s| !s.is_empty())
                             .ok_or(Error::Missing)?;
-                        accept_attrs(&crate::config::var("ISOLIR_PROFILE").unwrap_or_default(), &pool)
+                        accept_attrs(
+                            &crate::config::var("ISOLIR_PROFILE").unwrap_or_default(),
+                            &pool,
+                        )
                     } else {
                         accept_attrs(&profile, &pool)
                     }

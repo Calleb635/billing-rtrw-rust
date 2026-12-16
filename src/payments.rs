@@ -71,8 +71,8 @@ fn dynamic(payload: &str, amount: i64) -> Result<String> {
     Ok(format!("{}{:04X}", out, crc(out.as_bytes())))
 }
 async fn qr(app: App, bill: i64, owner: Option<i64>) -> Result<Response> {
-    let payload =
-        crate::config::var("QRIS_PAYLOAD").map_err(|_| Error::Input("QRIS belum dikonfigurasi."))?;
+    let payload = crate::config::var("QRIS_PAYLOAD")
+        .map_err(|_| Error::Input("QRIS belum dikonfigurasi."))?;
     secret()?;
     app.query(move|c|{
         let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

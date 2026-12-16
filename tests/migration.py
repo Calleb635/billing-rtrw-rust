@@ -41,3 +41,27 @@ with tempfile.TemporaryDirectory() as folder:
     with sqlite3.connect("rust.db") as target:
         assert target.execute("SELECT count(*) FROM subscribers").fetchone()==(1,)
     print("METRIC import snapshot, expiry, charges and rollback OK")
+
+    with sqlite3.connect("snapshot.db") as db:
+        db.executescript("""
+        ALTER TABLE invoices ADD COLUMN line_items TEXT;
+        ALTER TABLE invoices ADD COLUMN usage_period TEXT;
+        ALTER TABLE invoices ADD COLUMN package_billing_type TEXT;
+        UPDATE invoices SET line_items='[{"name":"Paket","amount":100000},{"name":"Modem","amount":10000},{"name":"Diskon","kind":"admin_discount","amount":-20000}]', usage_period='15 Desember 2026 – 15 Januari 2027', package_billing_type='postpaid';
+        INSERT INTO invoices VALUES(9,5,2027,1,9000,'unpaid',NULL,'one_time','[{"name":"Kabel","amount":9000}]',NULL,NULL);
+        """)
+    os.environ["BILLING_DB"]="details.db"
+    subprocess.run([exe,"import-node","snapshot.db"],check=True)
+    with sqlite3.connect("details.db") as db:
+        assert db.execute("SELECT kind,discount,paid_at FROM bills WHERE id=8").fetchone()==("pascabayar",20000,"2027-01-16")
+        assert db.execute("SELECT sum(amount) FROM lines WHERE bill=8").fetchone()==(110000,)
+        assert db.execute("SELECT name FROM lines WHERE bill=9").fetchone()==("Kabel",)
+        assert db.execute("SELECT start,end FROM bills WHERE id=8").fetchone()==("2026-12-15","2027-01-15")
+        assert "15 Desember" in db.execute("SELECT snapshot FROM legacy_invoices WHERE id=8").fetchone()[0]
+    with sqlite3.connect("snapshot.db") as db:
+        db.execute("UPDATE invoices SET amount=1 WHERE id=9")
+    os.environ["BILLING_DB"]="rollback.db"
+    assert subprocess.run([exe,"import-node","snapshot.db"]).returncode!=0
+    with sqlite3.connect("rollback.db") as db:
+        assert db.execute("SELECT count(*) FROM bills").fetchone()==(0,)
+    print("METRIC invoice details, discounts and inconsistent total rollback OK")

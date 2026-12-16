@@ -179,7 +179,9 @@ pub(crate) fn render_invoice(
     let (name,kind,start,end,discount,paid,monthly):(String,String,String,String,i64,bool,bool)=c.query_row("SELECT s.name,b.kind,b.start,b.end,b.discount,b.paid_at IS NOT NULL,b.request_key IS NULL FROM bills b JOIN subscribers s ON s.id=b.subscriber WHERE b.id=?1 AND (?2 IS NULL OR b.subscriber=?2)",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or(Error::Missing)?;
     let period = if monthly {
         let usage:Option<String>=c.query_row("SELECT nullif(json_extract(snapshot,'$.usage_period'),'') FROM legacy_invoices WHERE id=?",[id],|r|r.get(0)).optional()?.flatten();
-usage.map(|u|esc(&u)).unwrap_or_else(||format!("{} sampai {}", esc(&start), esc(&end)))
+        usage
+            .map(|u| esc(&u))
+            .unwrap_or_else(|| format!("{} sampai {}", esc(&start), esc(&end)))
     } else {
         "Tagihan sekali bayar".to_owned()
     };

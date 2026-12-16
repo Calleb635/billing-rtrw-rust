@@ -1,6 +1,6 @@
+mod acs;
 mod auth;
 mod config;
-mod acs;
 mod db;
 mod manage;
 mod network;
@@ -60,7 +60,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Impor selesai.");
         return Ok(());
     }
-    app.query(auth::init).await.map_err(|e|format!("Admin: {e:?}"))?;
+    app.query(auth::init)
+        .await
+        .map_err(|e| format!("Admin: {e:?}"))?;
     let routes = Router::new()
         .route(
             "/",
@@ -78,11 +80,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/setup", get(operations::setup))
         .route("/admin/network", get(network::panel))
         .route("/admin/network/{action}", post(network::command))
-        .route("/admin/logout",post(auth::logout))
-.route("/admin/password",post(auth::password))
-.route("/admin/integrations",post(config::save))
-.layer(axum::middleware::from_fn_with_state(app.clone(),auth::require))
-.route("/admin/login",get(auth::page).post(auth::login))
+        .route("/admin/logout", post(auth::logout))
+        .route("/admin/password", post(auth::password))
+        .route("/admin/integrations", post(config::save))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            auth::require,
+        ))
+        .route("/admin/login", get(auth::page).post(auth::login))
         .route("/customer", get(portal::dashboard))
         .route(
             "/customer/login",
@@ -105,7 +110,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     radius::start(app.clone()).await?;
     operations::isolation(app.clone()).await?;
     if crate::config::var("ROS_AUTO_DISCONNECT").as_deref() == Ok("1") {
-        if crate::config::var("ISOLIR_POOL").unwrap_or_default().is_empty()
+        if crate::config::var("ISOLIR_POOL")
+            .unwrap_or_default()
+            .is_empty()
             || crate::config::var_os("RADIUS_BIND").is_none()
         {
             return Err("Atur ISOLIR_POOL dan RADIUS_BIND untuk pemutusan otomatis".into());

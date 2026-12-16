@@ -32,7 +32,7 @@ fn client() -> Result<reqwest::Client> {
         .build()
         .map_err(|_| unavailable())
 }
-pub async fn setup(State(app):State<App>) -> Result<Html<String>> {
+pub async fn setup(State(app): State<App>) -> Result<Html<String>> {
     let mut s = String::new();
     for (title, link, vars) in [
         (
@@ -65,7 +65,7 @@ pub async fn setup(State(app):State<App>) -> Result<Html<String>> {
         }
         s += "</section>";
     }
-    s+=&crate::config::form(&app).await?;
+    s += &crate::config::form(&app).await?;
     Ok(page("Penyiapan ISP", s))
 }
 #[derive(Deserialize)]

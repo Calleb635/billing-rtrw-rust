@@ -9,8 +9,13 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3001/health
 url=http://localhost:3001/admin
-test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 401
-auth=(-u "admin:$BILLING_PASSWORD")
+test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 303
+# Kredensial Basic yang benar sekalipun tidak menggantikan sesi admin.
+test "$(curl -sS -u "admin:$BILLING_PASSWORD" -o /dev/null -w '%{redirect_url}' "$url")" = "$url/login"
+test "$(curl -s -o /dev/null -w '%{http_code}' -d 'user=admin&password=no' "$url/login")" = 401
+curl -fsS -c ./session -d "user=admin&password=$BILLING_PASSWORD" "$url/login"
+grep -Fq '#HttpOnly_' ./session
+auth=(-b ./session)
 curl -fsS "${auth[@]}" "$url" > ./admin.html
 token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' ./admin.html)
 test -n "$token"
@@ -19,6 +24,11 @@ post() {
   status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
   test "$status" = 303
 }
+curl -fsS "${auth[@]}" -d "token=$token&current=$BILLING_PASSWORD&ROS_USER=simulator&OLT_TOKEN=mock-secret" "$url/integrations" | grep -q 'tersimpan'
+curl -fsS "${auth[@]}" "$url/setup" -o setup
+grep -q simulator setup
+if grep -q mock-secret setup; then exit 1; fi
+test "$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&current=$BILLING_PASSWORD&ISOLIR_LISTEN=127.0.0.1:3001" "$url/integrations")" = 400
 post plan 'name=Fiber&amount=100000&kind=prabayar'
 post customer 'name=Uji&id=1&day=15'
 post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
@@ -63,10 +73,23 @@ grep -Fq '"balance":1000' api
 echo "METRIC app_RSS_KiB=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status) peak_RSS_KiB=$(awk '/^VmHWM:/{print $2}' /proc/$pid/status)"
 kill "$pid"
 wait "$pid" || true
+old=$BILLING_PASSWORD
+unset BILLING_PASSWORD
 "$1" &
 pid=$!
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:3001/health >/dev/null
 curl -fsS "${auth[@]}" "$url/invoice/1" -o restart
 grep -Fq '105000' restart
 grep -Fq 'Lunas' restart
+curl -fsS "${auth[@]}" "$url/setup" -o setup-after-restart
+grep -q simulator setup-after-restart
+if grep -q mock-secret setup-after-restart; then exit 1; fi
 echo "METRIC restart=ok"
+
+token=$(curl -fsS "${auth[@]}" "$url" | sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p')
+new=$(openssl rand -hex 18)
+curl -fsS "${auth[@]}" -d "token=$token&current=$old&new=$new" "$url/password"
+test "$(curl -s "${auth[@]}" -o /dev/null -w '%{http_code}' "$url")" = 303
+curl -fsS -c ./session -d "user=admin&password=$new" "$url/login"
+curl -fsS "${auth[@]}" -d "token=$token" "$url/logout"
+test "$(curl -s "${auth[@]}" -o /dev/null -w '%{http_code}' "$url")" = 303

@@ -3,7 +3,7 @@ use crate::{
     db::{self, Result},
 };
 use chrono::{Datelike, Months, NaiveDate, Timelike};
-use std::{time::Duration};
+use std::time::Duration;
 
 fn prepare(
     c: &mut rusqlite::Connection,

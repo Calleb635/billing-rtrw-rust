@@ -195,7 +195,9 @@ pub async fn command(
                 .map_err(|_| unavailable())?;
             response.text().await.map_err(|_| unavailable())?
         }
-        "hsgq"=>tokio::task::spawn_blocking(hsgq).await.map_err(|_|unavailable())??,
+        "hsgq" => tokio::task::spawn_blocking(hsgq)
+            .await
+            .map_err(|_| unavailable())??,
         "olt" => tokio::task::spawn_blocking(|| {
             let addr = crate::config::var("OLT_ADDR")
                 .map_err(|_| unavailable())?
@@ -273,22 +275,58 @@ pub async fn monitor(app: App) {
     }
 }
 
-fn hsgq()->Result<String>{
-let addr=crate::config::var("OLT_ADDR").map_err(|_|unavailable())?.parse::<std::net::IpAddr>().map_err(|_|unavailable())?;
-let mut rows=std::collections::BTreeMap::<String,[String;6]>::new();
-for (i,col) in [15,2,3,19,13,23].iter().enumerate(){
-let root=format!(".1.3.6.1.4.1.50224.3.12.2.1.{col}");
-let result=std::process::Command::new("timeout").args(["10","snmpbulkwalk","-v2c","-On","-t","2","-r","1",&addr.to_string(),&root]).output().map_err(|_|Error::Input("Pasang paket snmp dan coreutils."))?;
-if result.status.success(){
-for line in String::from_utf8_lossy(&result.stdout).lines(){
-let Some((oid,val))=line.split_once(" = ") else{continue};
-let Some(index)=oid.strip_prefix(&format!("{root}.")) else{continue};
-if index.is_empty()||!index.bytes().all(|b|b.is_ascii_digit()||b==b'.')||val.starts_with("No Such")||val.starts_with("No more"){continue}
-if i==0||rows.contains_key(index){rows.entry(index.into()).or_default()[i]=val.to_string()}
-}}
-if rows.is_empty(){return Err(Error::Input("SN ONU tidak ditemukan. Periksa snmpbulkwalk, kredensial dan dukungan OID 50224."))}
-}
-let mut out="Indeks | Serial | Nama | Status | Jarak | Firmware | Uptime\n".to_string();
-for (k,v) in rows{out+=&format!("{} | {}\n",k,v.join(" | "))}
-Ok(out)
+fn hsgq() -> Result<String> {
+    let addr = crate::config::var("OLT_ADDR")
+        .map_err(|_| unavailable())?
+        .parse::<std::net::IpAddr>()
+        .map_err(|_| unavailable())?;
+    let mut rows = std::collections::BTreeMap::<String, [String; 6]>::new();
+    for (i, col) in [15, 2, 3, 19, 13, 23].iter().enumerate() {
+        let root = format!(".1.3.6.1.4.1.50224.3.12.2.1.{col}");
+        let result = std::process::Command::new("timeout")
+            .args([
+                "10",
+                "snmpbulkwalk",
+                "-v2c",
+                "-On",
+                "-t",
+                "2",
+                "-r",
+                "1",
+                &addr.to_string(),
+                &root,
+            ])
+            .output()
+            .map_err(|_| Error::Input("Pasang paket snmp dan coreutils."))?;
+        if result.status.success() {
+            for line in String::from_utf8_lossy(&result.stdout).lines() {
+                let Some((oid, val)) = line.split_once(" = ") else {
+                    continue;
+                };
+                let Some(index) = oid.strip_prefix(&format!("{root}.")) else {
+                    continue;
+                };
+                if index.is_empty()
+                    || !index.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                    || val.starts_with("No Such")
+                    || val.starts_with("No more")
+                {
+                    continue;
+                }
+                if i == 0 || rows.contains_key(index) {
+                    rows.entry(index.into()).or_default()[i] = val.to_string()
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Err(Error::Input(
+                "SN ONU tidak ditemukan. Periksa snmpbulkwalk, kredensial dan dukungan OID 50224.",
+            ));
+        }
+    }
+    let mut out = "Indeks | Serial | Nama | Status | Jarak | Firmware | Uptime\n".to_string();
+    for (k, v) in rows {
+        out += &format!("{} | {}\n", k, v.join(" | "))
+    }
+    Ok(out)
 }

@@ -92,12 +92,18 @@ def radius(pool):
 
 
 def exercise():
-    admin = {"Authorization": basic("admin", os.environ["BILLING_PASSWORD"])}
+    from http.cookiejar import CookieJar
+    jar = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    with opener.open(url+"/admin/login", urllib.parse.urlencode(dict(user="admin",password=os.environ["BILLING_PASSWORD"])).encode()) as response:
+        assert response.geturl()==url+"/admin"
+    admin={"Cookie":"; ".join(c.name+"="+c.value for c in jar)}
     token = re.search('name="token" value="([^"]+)"', http("/admin", headers=admin))[1]
 
     def post(path, **fields):
         return http("/admin/" + path, urllib.parse.urlencode(dict(token=token, **fields)).encode(), admin)
 
+    assert "SN-TEST" in post("network/hsgq")
     post("action/plan", name="Fiber", kind="prabayar", amount=100000)
     post("action/customer", name="A", id=1, day=15)
     access = dict(id=1, name="test-user", pool="pool-utama", device="ONU-42", phone="6281000")
@@ -146,6 +152,10 @@ def exercise():
 
 with tempfile.TemporaryDirectory() as directory:
     os.chdir(directory)
+    with open("snmpbulkwalk","w") as mock:
+        mock.write('#!/bin/bash\n[[ "$7" = "127.0.0.1" ]] || exit 1\necho "${8}.1.42 = STRING: SN-TEST"\n')
+    os.chmod("snmpbulkwalk",0o700)
+    os.environ.update(OLT_ADDR="127.0.0.1",PATH=directory+":"+os.environ["PATH"])
     with open("users.json","w") as users:
         json.dump({"test-user":"fixture"},users)
     endpoint = "http://127.0.0.1:8990"
