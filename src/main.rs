@@ -1,6 +1,7 @@
 mod acs;
 mod db;
 mod manage;
+mod operations;
 mod network;
 mod payments;
 mod portal;
@@ -77,6 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/customers.csv", get(transfer::export))
         .route("/admin/qr/{id}", post(payments::admin))
         .route("/admin/team", get(staff::team).post(staff::create))
+        .route("/admin/provision",post(operations::provision))
+        .route("/admin/setup",get(operations::setup))
         .route("/admin/network", get(network::panel))
         .route("/admin/network/{action}", post(network::command))
         .layer(ValidateRequestHeaderLayer::basic(&user, &pass))
@@ -89,6 +92,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/customer/invoice/{id}", get(portal::invoice))
         .route("/customer/qr/{id}", post(payments::customer))
         .route("/api/webhook/qris", post(payments::webhook))
+        .route("/api/webhook/mpwa",post(operations::incoming))
+        .route("/api/v1/work",get(operations::work))
+        .route("/customer/device",post(operations::device))
         .route("/api/v1/me", get(staff::me))
         .route("/staff", get(staff::login).post(staff::dashboard))
         .route("/health", get(|| async { "ok" }))
@@ -97,8 +103,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = std::env::var("BILLING_LISTEN").unwrap_or_else(|_| "127.0.0.1:3001".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     radius::start(app.clone()).await?;
-    if std::env::var("ROS_AUTO_DISCONNECT").as_deref()==Ok("1"){
-        if std::env::var("ISOLIR_POOL").unwrap_or_default().is_empty() || std::env::var_os("RADIUS_BIND").is_none(){return Err("Atur ISOLIR_POOL dan RADIUS_BIND untuk pemutusan otomatis".into());}
+    operations::isolation(app.clone()).await?;
+    if std::env::var("ROS_AUTO_DISCONNECT").as_deref() == Ok("1") {
+        if std::env::var("ISOLIR_POOL").unwrap_or_default().is_empty()
+            || std::env::var_os("RADIUS_BIND").is_none()
+        {
+            return Err("Atur ISOLIR_POOL dan RADIUS_BIND untuk pemutusan otomatis".into());
+        }
         tokio::spawn(network::monitor(app.clone()));
     }
     tokio::spawn(schedule::run(app.clone()));

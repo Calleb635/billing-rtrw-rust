@@ -88,3 +88,11 @@ CREATE TABLE IF NOT EXISTS onu (
  serial TEXT PRIMARY KEY, vendor TEXT NOT NULL, model TEXT NOT NULL,
  last_seen TEXT NOT NULL, measurements TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS provisioning (
+ request TEXT PRIMARY KEY, subscriber INTEGER NOT NULL REFERENCES subscribers, serial TEXT NOT NULL,
+ pon TEXT NOT NULL, profile TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS incoming_wa (
+ message_id TEXT PRIMARY KEY, received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
