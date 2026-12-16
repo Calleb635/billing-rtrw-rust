@@ -70,3 +70,21 @@ CREATE TABLE IF NOT EXISTS sessions (
  username TEXT NOT NULL, session BLOB NOT NULL, ip TEXT, updated INTEGER NOT NULL,
  PRIMARY KEY(username,session)
 );
+
+CREATE VIEW IF NOT EXISTS access_state AS
+ SELECT a.subscriber,a.username,
+ a.suspended OR (NOT a.vip AND (
+    (s.active_until IS NOT NULL AND s.active_until<date('now','+7 hours'))
+    OR EXISTS(SELECT 1 FROM bills b WHERE b.subscriber=a.subscriber
+      AND b.request_key IS NULL AND b.paid_at IS NULL AND
+      (CASE WHEN s.due_day=0 THEN b.end WHEN b.kind='prabayar' THEN b.start ELSE b.end END)<date('now','+7 hours'))
+ )) AS isolated
+ FROM access a JOIN subscribers s ON s.id=a.subscriber;
+CREATE TABLE IF NOT EXISTS access_snapshot (
+ subscriber INTEGER PRIMARY KEY REFERENCES subscribers ON DELETE CASCADE,
+ username TEXT NOT NULL, isolated INTEGER NOT NULL, retry INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS onu (
+ serial TEXT PRIMARY KEY, vendor TEXT NOT NULL, model TEXT NOT NULL,
+ last_seen TEXT NOT NULL, measurements TEXT NOT NULL
+);

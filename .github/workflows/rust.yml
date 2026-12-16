@@ -17,6 +17,6 @@ jobs:
           import pathlib, json
           for path in [pathlib.Path('Cargo.lock'), *pathlib.Path('src').glob('*.rs')]:
               for line in path.read_text().splitlines():
-                  print('SOURCE ' + json.dumps([str(path), line]))
+                  print('SOURCE ' + json.dumps([str(path), line.encode().hex()]))
           PY
       - run: cargo test --locked

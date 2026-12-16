@@ -1,24 +1,42 @@
-use crate::{App,db::{Result,Error}, web::{esc,page,form,options,Edit}};
-use axum::{extract::State,response::Html};
-use rusqlite::{Connection,params};
+use crate::{
+    App,
+    db::{Error, Result},
+    web::{Edit, esc, form, options, page},
+};
+use axum::{extract::State, response::Html};
+use rusqlite::{Connection, params};
 use std::fmt::Write;
 
-pub fn summary(c:&Connection)->Result<String>{
-    let (company,theme):(String,String)=c.query_row("SELECT company,theme FROM preferences",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+pub fn summary(c: &Connection) -> Result<String> {
+    let (company, theme): (String, String) =
+        c.query_row("SELECT company,theme FROM preferences", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
     let (customers,bills,unpaid,received):(i64,i64,i64,i64)=c.query_row("SELECT (SELECT count(*) FROM subscribers),count(*),coalesce(sum(paid_at IS NULL),0),coalesce(sum(CASE WHEN paid_at IS NOT NULL THEN (SELECT sum(amount) FROM lines WHERE bill=b.id)-discount ELSE 0 END),0) FROM bills b",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let mut s=format!("<nav data-theme='{}'><strong>{}</strong><a href='/admin/manage'>Pengaturan & pelanggan</a><a href='#tagihan'>Tagihan</a><a href='/admin/team'>Tim</a><a href='/admin/network'>Jaringan</a></nav><div class=metrics>",esc(&theme),esc(&company));
-    for (name,value) in [("Pelanggan",customers),("Invoice",bills),("Belum lunas",unpaid),("Diterima (Rp)",received)] {
-        write!(s,"<article>{name}<strong>{value}</strong></article>").unwrap();
+    let mut s = format!(
+        "<nav data-theme='{}'><strong>{}</strong><a href='/admin/manage'>Pengaturan & pelanggan</a><a href='#tagihan'>Tagihan</a><a href='/admin/team'>Tim</a><a href='/admin/network'>Jaringan</a></nav><div class=metrics>",
+        esc(&theme),
+        esc(&company)
+    );
+    for (name, value) in [
+        ("Pelanggan", customers),
+        ("Invoice", bills),
+        ("Belum lunas", unpaid),
+        ("Diterima (Rp)", received),
+    ] {
+        write!(s, "<article>{name}<strong>{value}</strong></article>").unwrap();
     }
-    s+="</div>";
-    if customers==0 {
-        s+="<section><h2>Mulai penagihan</h2><ol><li><a href='/admin/manage'>Atur nama ISP dan jadwal</a></li><li>Tambahkan paket dan pelanggan</li><li>Masukkan biaya tambahan jika ada</li><li>Terbitkan tagihan pertama</li></ol></section>";
+    s += "</div>";
+    if customers == 0 {
+        s += "<section><h2>Mulai penagihan</h2><ol><li><a href='/admin/manage'>Atur nama ISP dan jadwal</a></li><li>Tambahkan paket dan pelanggan</li><li>Masukkan biaya tambahan jika ada</li><li>Terbitkan tagihan pertama</li></ol></section>";
     }
     Ok(s)
 }
-fn check(b:bool)->&'static str {if b {"checked"}else{""}}
-pub async fn manage(State(app):State<App>)->Result<Html<String>>{
-    let token=app.token.clone();
+fn check(b: bool) -> &'static str {
+    if b { "checked" } else { "" }
+}
+pub async fn manage(State(app): State<App>) -> Result<Html<String>> {
+    let token = app.token.clone();
     app.query(move|c|{
         let (company,theme,auto,days):(String,String,bool,String)=c.query_row("SELECT company,theme,automatic,reminders FROM preferences",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         let mut s=form("company",&token,&format!("<label>Nama ISP<input name=name value='{}' required></label><label>Tema<select name=kind><option>{}</option><option>forest</option><option>terracotta</option><option>amber</option><option>gelap</option></select></label><label>Hari pengingat sebelum jatuh tempo<input name=extra value='{}'></label><label><input type=checkbox name=flag value=1 {}>Terbitkan tagihan otomatis setiap bulan</label>",esc(&company),esc(&theme),esc(&days),check(auto)),"Simpan");
@@ -59,10 +77,17 @@ pub async fn manage(State(app):State<App>)->Result<Html<String>>{
         Ok(page("Pengaturan dan pelanggan",s))
     }).await
 }
-pub fn save(c:&mut Connection,action:&str,v:&Edit)->Result<()>{
-    let id=v.id.unwrap_or_default();
-    let name=v.name.trim();
-    if name.chars().count()>100 || (matches!(action,"company"|"edit_sub"|"edit_plan"|"job"|"voucher") && name.is_empty()){return Err(Error::Input("Periksa nama."));}
+pub fn save(c: &mut Connection, action: &str, v: &Edit) -> Result<()> {
+    let id = v.id.unwrap_or_default();
+    let name = v.name.trim();
+    if name.chars().count() > 100
+        || (matches!(
+            action,
+            "company" | "edit_sub" | "edit_plan" | "job" | "voucher"
+        ) && name.is_empty())
+    {
+        return Err(Error::Input("Periksa nama."));
+    }
     let n=match action {
         "company"=>{
             if !["forest","terracotta","amber","gelap"].contains(&v.kind.as_str()) || (!v.extra.trim().is_empty() && v.extra.split(',').any(|s|s.trim().parse::<u16>().map_or(true,|d|d>365))){return Err(Error::Input("Gunakan daftar hari seperti 5,7,14."));}
@@ -82,6 +107,8 @@ pub fn save(c:&mut Connection,action:&str,v:&Edit)->Result<()>{
         "credit"=>c.execute("UPDATE staff SET balance=balance+?1 WHERE id=?2 AND role='agen' AND ?1 BETWEEN 1 AND 999999999 AND balance<1000000000000",params![v.amount,id])?,
         _=>0
     };
-    if n!=1{return Err(Error::Input("Data tidak ditemukan atau masih dipakai."));}
+    if n != 1 {
+        return Err(Error::Input("Data tidak ditemukan atau masih dipakai."));
+    }
     Ok(())
 }

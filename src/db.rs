@@ -105,11 +105,11 @@ pub fn discount(c: &Connection, id: i64, amount: i64) -> Result<()> {
 }
 pub fn pay(c: &mut Connection, id: i64) -> Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    settle(&tx,id)?;
+    settle(&tx, id)?;
     tx.commit()?;
     Ok(())
 }
-pub fn settle(tx:&Connection,id:i64)->Result<()> {
+pub fn settle(tx: &Connection, id: i64) -> Result<()> {
     let (sub, end, kind, paid, monthly): (i64, String, String, Option<String>, bool) = tx
         .query_row(
             "SELECT subscriber,end,kind,paid_at,request_key IS NULL FROM bills WHERE id=?",

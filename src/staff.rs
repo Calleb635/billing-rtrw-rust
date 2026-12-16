@@ -1,22 +1,42 @@
-use crate::{App,db::{Result,Error},web::{page,esc,options,form}};
-use axum::{Json,Form,extract::State,http::HeaderMap,response::Html};
-use rusqlite::{params,OptionalExtension,Connection};
+use crate::{
+    App,
+    db::{Error, Result},
+    web::{esc, form, options, page},
+};
+use axum::{Form, Json, extract::State, http::HeaderMap, response::Html};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
-use sha2::{Sha256,Digest};
-use serde_json::{json,Value};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
 #[derive(Deserialize)]
-pub struct Create {name:String,role:String,token:String}
-pub async fn create(State(app):State<App>,Form(v):Form<Create>)->Result<Html<String>>{
-    if &v.token!=app.token.as_ref()||v.name.trim().is_empty(){return Err(Error::Input("Periksa formulir."));}
-    let key=uuid::Uuid::new_v4().simple().to_string();
-    let digest=Sha256::digest(key.as_bytes()).to_vec();
-    app.query(move|c|{c.execute("INSERT INTO staff(name,role,digest) VALUES(?,?,?)",params![v.name,v.role,digest])?;Ok(())}).await?;
-    Ok(page("Kode staf",format!("<p>Simpan secara pribadi untuk masuk di /staff.</p><code>{key}</code>")))
+pub struct Create {
+    name: String,
+    role: String,
+    token: String,
 }
-pub async fn team(State(app):State<App>)->Result<Html<String>>{
-    let token=app.token.clone();
+pub async fn create(State(app): State<App>, Form(v): Form<Create>) -> Result<Html<String>> {
+    if &v.token != app.token.as_ref() || v.name.trim().is_empty() {
+        return Err(Error::Input("Periksa formulir."));
+    }
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let digest = Sha256::digest(key.as_bytes()).to_vec();
+    app.query(move |c| {
+        c.execute(
+            "INSERT INTO staff(name,role,digest) VALUES(?,?,?)",
+            params![v.name, v.role, digest],
+        )?;
+        Ok(())
+    })
+    .await?;
+    Ok(page(
+        "Kode staf",
+        format!("<p>Simpan secara pribadi untuk masuk di /staff.</p><code>{key}</code>"),
+    ))
+}
+pub async fn team(State(app): State<App>) -> Result<Html<String>> {
+    let token = app.token.clone();
     app.query(move|c|{
         let mut s=format!("<form method=post action='/admin/team'><input type=hidden name=token value='{token}'><label>Nama<input name=name required></label><label>Peran<select name=role><option>teknisi</option><option>kasir</option><option>agen</option></select></label><button>Buat akun</button></form>");
         let subs=options(c,"SELECT id,name FROM subscribers")?;
@@ -28,21 +48,41 @@ pub async fn team(State(app):State<App>)->Result<Html<String>>{
         Ok(page("Tim dan voucher",s))
     }).await
 }
-pub async fn login()->Html<String>{page("Portal staf","<form method=post><label>Kode staf<input type=password name=code required></label><button>Masuk</button></form>".into())}
+pub async fn login() -> Html<String> {
+    page("Portal staf","<form method=post><label>Kode staf<input type=password name=code required></label><button>Masuk</button></form>".into())
+}
 #[derive(Deserialize)]
-pub struct Action {code:String,id:Option<i64>,request:Option<String>}
-fn identity(c:&Connection,code:&str)->Result<(i64,String,String,i64)>{
-    let hash=Sha256::digest(code.as_bytes()).to_vec();
-    c.query_row("SELECT id,name,role,balance FROM staff WHERE digest=?",[hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or(Error::Input("Kode staf tidak valid."))
+pub struct Action {
+    code: String,
+    id: Option<i64>,
+    request: Option<String>,
 }
-pub async fn me(State(app):State<App>,headers:HeaderMap)->Result<Json<Value>>{
-    let key=headers.get("authorization").and_then(|s|s.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).unwrap_or("").to_owned();
-    app.query(move|c|{
-        let (id,name,role,balance)=identity(c,&key)?;
-        Ok(Json(json!({"id":id,"name":name,"role":role,"balance":balance})))
-    }).await
+fn identity(c: &Connection, code: &str) -> Result<(i64, String, String, i64)> {
+    let hash = Sha256::digest(code.as_bytes()).to_vec();
+    c.query_row(
+        "SELECT id,name,role,balance FROM staff WHERE digest=?",
+        [hash],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .optional()?
+    .ok_or(Error::Input("Kode staf tidak valid."))
 }
-pub async fn dashboard(State(app):State<App>,Form(v):Form<Action>)->Result<Html<String>>{
+pub async fn me(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    let key = headers
+        .get("authorization")
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_owned();
+    app.query(move |c| {
+        let (id, name, role, balance) = identity(c, &key)?;
+        Ok(Json(
+            json!({"id":id,"name":name,"role":role,"balance":balance}),
+        ))
+    })
+    .await
+}
+pub async fn dashboard(State(app): State<App>, Form(v): Form<Action>) -> Result<Html<String>> {
     app.query(move|c|{
         let tx=c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (staff,name,role,_)=identity(&tx,&v.code)?;

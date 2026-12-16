@@ -100,13 +100,18 @@ pub async fn home(State(app): State<App>) -> db::Result<Html<String>> {
 #[derive(Deserialize)]
 pub struct Edit {
     pub(crate) token: String,
-    #[serde(default)] pub(crate) extra:String,
-    #[serde(default)] pub(crate) phone:String,
-    #[serde(default)] pub(crate) profile:String,
-    #[serde(default)] pub(crate) pool:String,
-    #[serde(default)] pub(crate) device:String,
-    pub(crate) flag:Option<u8>,
-    pub(crate) vip:Option<u8>,
+    #[serde(default)]
+    pub(crate) extra: String,
+    #[serde(default)]
+    pub(crate) phone: String,
+    #[serde(default)]
+    pub(crate) profile: String,
+    #[serde(default)]
+    pub(crate) pool: String,
+    #[serde(default)]
+    pub(crate) device: String,
+    pub(crate) flag: Option<u8>,
+    pub(crate) vip: Option<u8>,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
@@ -209,8 +214,16 @@ pub(crate) fn render_invoice(
         body += &form("pay", token, &hidden, "Catat pembayaran lunas");
     }
     if !paid && std::env::var_os("QRIS_PAYLOAD").is_some() {
-        let url=if admin_token.is_some(){"/admin/qr"}else{"/customer/qr"};
-        write!(body,"<form method=post action='{url}/{id}'><button>Bayar dengan QRIS</button></form>").unwrap();
+        let url = if admin_token.is_some() {
+            "/admin/qr"
+        } else {
+            "/customer/qr"
+        };
+        write!(
+            body,
+            "<form method=post action='{url}/{id}'><button>Bayar dengan QRIS</button></form>"
+        )
+        .unwrap();
     }
     Ok(page(&format!("Invoice #{id}"), body))
 }
