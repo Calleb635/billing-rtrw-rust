@@ -10,6 +10,10 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3001/health
 url=http://localhost:3001/admin
 test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 303
+# Kredensial Basic yang benar sekalipun tidak menggantikan sesi admin.
+test "$(curl -sS -u "admin:$BILLING_PASSWORD" -D basic.headers -o /dev/null -w '%{http_code}' "$url")" = 303
+tr -d '\r' <basic.headers | grep -iq '^location: /admin/login$'
+echo "METRIC Basic redirected to admin login"
 test "$(curl -s -o /dev/null -w '%{http_code}' -d 'user=admin&password=no' "$url/login")" = 401
 curl -fsS -c ./session -d "user=admin&password=$BILLING_PASSWORD" "$url/login"
 grep -Fq '#HttpOnly_' ./session
@@ -79,6 +83,9 @@ curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:3001/h
 curl -fsS "${auth[@]}" "$url/invoice/1" -o restart
 grep -Fq '105000' restart
 grep -Fq 'Lunas' restart
+curl -fsS "${auth[@]}" "$url/setup" -o setup-after-restart
+grep -q simulator setup-after-restart
+if grep -q mock-secret setup-after-restart; then exit 1; fi
 echo "METRIC restart=ok"
 
 token=$(curl -fsS "${auth[@]}" "$url" | sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p')
