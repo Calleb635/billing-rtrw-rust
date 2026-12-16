@@ -1,5 +1,12 @@
 mod db;
+mod manage;
+mod network;
+mod payments;
 mod portal;
+mod radius;
+mod schedule;
+mod staff;
+mod transfer;
 mod web;
 use axum::{
     Router,
@@ -45,6 +52,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.query(db::init)
         .await
         .map_err(|e| format!("Database gagal: {e:?}"))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        if args.len() != 2 || !matches!(args[0].as_str(), "import-node" | "import-csv") {
+            return Err("Gunakan import-node FILE atau import-csv FILE".into());
+        }
+        app.query(move |c| transfer::import(c, &args[0], std::path::Path::new(&args[1])))
+            .await
+            .map_err(|e| format!("Impor dibatalkan: {e:?}"))?;
+        println!("Impor selesai.");
+        return Ok(());
+    }
     let routes = Router::new()
         .route(
             "/",
@@ -54,6 +72,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/action/{action}", post(web::change))
         .route("/admin/invoice/{id}", get(web::invoice))
         .route("/admin/portal-key", post(portal::issue))
+        .route("/admin/manage", get(manage::manage))
+        .route("/admin/customers.csv", get(transfer::export))
+        .route("/admin/qr/{id}", post(payments::admin))
+        .route("/admin/team", get(staff::team).post(staff::create))
+        .route("/admin/network", get(network::panel))
+        .route("/admin/network/{action}", post(network::command))
         .layer(ValidateRequestHeaderLayer::basic(&user, &pass))
         .route("/customer", get(portal::dashboard))
         .route(
@@ -62,10 +86,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/customer/logout", post(portal::logout))
         .route("/customer/invoice/{id}", get(portal::invoice))
+        .route("/customer/qr/{id}", post(payments::customer))
+        .route("/api/webhook/qris", post(payments::webhook))
+        .route("/api/v1/me", get(staff::me))
+        .route("/staff", get(staff::login).post(staff::dashboard))
         .route("/health", get(|| async { "ok" }))
-        .with_state(app);
+        .with_state(app.clone());
     let address = std::env::var("BILLING_LISTEN").unwrap_or_else(|_| "127.0.0.1:3001".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
+    radius::start(app.clone()).await?;
+    tokio::spawn(schedule::run(app.clone()));
     println!("Billing tersedia pada http://{address}/admin");
     axum::serve(listener, routes).await?;
     Ok(())

@@ -5,54 +5,55 @@ permissions:
 jobs:
   billing:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup default stable
-      - run: cargo fmt --check
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Uji HTTP admin
-        shell: bash
+      - name: Uji skema dan transaksi
         run: |
-          export BILLING_PASSWORD=$(openssl rand -hex 24)
-          export BILLING_DB="$RUNNER_TEMP/billing.db"
-          target/release/billing-rtrw-rust &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3001/health
-          url=http://localhost:3001/admin
-          test "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 401
-          auth=(-u "admin:$BILLING_PASSWORD")
-          curl -fsS "${auth[@]}" "$url" > /tmp/admin.html
-          token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' /tmp/admin.html)
-          test -n "$token"
-          post() {
-            local status
-            status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
-            test "$status" = 303
-          }
-          post plan 'name=Fiber&amount=100000&kind=prabayar'
-          post customer 'name=Uji&id=1&day=15'
-          post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
-          post generate 'id=1&period=2027-01'
-          post discount 'id=1&amount=5000'
-          post pay 'id=1'
-          curl -fsS "${auth[@]}" "$url/invoice/1" > /tmp/invoice.html
-          grep -F '105000' /tmp/invoice.html
-          grep -F 'Lunas' /tmp/invoice.html
-          status=$(curl -sS "${auth[@]}" -o /tmp/key -w '%{http_code}' -d "token=$token&id=1" "$url/portal-key")
-          test "$status" = 200
-          code=$(sed -n 's/.*<code>\([0-9a-f]*\)<\/code>.*/\1/p' /tmp/key)
-          test "${#code}" = 32
-          customer=http://localhost:3001/customer
-          curl -fsS -c /tmp/customer-session -d "code=$code" "$customer/login" >/dev/null
-          curl -fsS -b /tmp/customer-session "$customer/invoice/1" | grep -F '105000'
-          post customer 'name=Lain&id=1&day=12'
-          post generate 'id=2&period=2027-01'
-          test "$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/customer-session "$customer/invoice/2")" = 404
+          rustup default stable
+          cargo fmt --check
+          bash -n install.sh
+          cargo test --locked
+      - name: Build Linux statis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          arch=$(uname -m)
+          target=$arch-unknown-linux-musl
+          rustup target add "$target"
+          cargo build --locked --release --target "$target"
+          mkdir dist
+          cp target/$target/release/billing-rtrw-rust dist/billing-rtrw-rust-$arch
+          cp install.sh billing-rtrw-rust.service dist/
+          cd dist
+          file billing-rtrw-rust-$arch
+          if readelf -l billing-rtrw-rust-$arch | grep -q INTERP; then exit 1; fi
+          sha256sum billing-rtrw-rust-$arch billing-rtrw-rust.service > SHA256SUMS
+          stat -c "METRIC binary_bytes=%s" billing-rtrw-rust-$arch
+          echo "arch=$arch" >> "$GITHUB_ENV"
+      - name: Simulasi perangkat 2 GiB tanpa swap
+        run: |
+          for version in 22.04 24.04; do
+            docker run --rm --memory=2g --memory-swap=2g --cpuset-cpus=0,1 -v "$PWD:/repo:ro" "ubuntu:$version" bash -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends curl openssl ca-certificates
+              test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
+              test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
+              . /etc/os-release
+              echo "METRIC $VERSION_ID $(uname -m) cpu=$(nproc)"
+              cd /repo/dist
+              sha256sum -c SHA256SUMS
+              bash /repo/tests/http.sh "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              cat /sys/fs/cgroup/memory.events
+            '
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: billing-rtrw-rust-${{ env.arch }}
+          path: dist/
