@@ -51,9 +51,19 @@ jobs:
               sha256sum -c SHA256SUMS
               bash /repo/tests/http.sh "/repo/dist/billing-rtrw-rust-$(uname -m)"
               python3 /repo/tests/devices.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
+              python3 /repo/tests/migration.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
               cat /sys/fs/cgroup/memory.events
             '
           done
+      - name: Jalankan service non-root pada runner sementara
+        run: |
+          name=billing-rtrw-rust
+          sudo install -m 0600 /dev/null /etc/$name.env
+          printf 'BILLING_PASSWORD=%s\nBILLING_LISTEN=127.0.0.1:3001\n' "$(openssl rand -hex 24)" | sudo tee /etc/$name.env >/dev/null
+          sudo bash dist/install.sh
+          curl -fsS http://127.0.0.1:3001/health
+          test "$(systemctl show -p User --value "$name")" = "$name"
+          sudo systemctl stop "$name"
       - uses: actions/upload-artifact@v4
         with:
           name: billing-rtrw-rust-${{ env.arch }}

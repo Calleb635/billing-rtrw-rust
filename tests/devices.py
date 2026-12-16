@@ -1,4 +1,5 @@
 """Loopback-only device doubles for the release binary."""
+import binascii
 import base64
 import hashlib
 import hmac
@@ -8,6 +9,7 @@ import os
 import re
 import socket
 import socketserver
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -103,6 +105,15 @@ def exercise():
     radius(b"pool-utama")
     post("action/access", **access, flag=1)
     radius(b"pool-isolir")
+    attributes=bytes([1,11])+b"test-user"+bytes([40,6])+struct.pack("!I",1)+bytes([44,4])+b"42"+bytes([8,6,127,0,0,1])
+    start=struct.pack("!BBH",4,10,20+len(attributes))
+    sign=hashlib.md5(start+bytes(16)+attributes+secret).digest()
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+        udp.settimeout(4)
+        udp.sendto(start+sign+attributes,("127.0.0.1",1813))
+        assert udp.recv(4096)[0]==5
+    with urllib.request.urlopen("http://127.0.0.1:3002/") as response:
+        assert "A · Rp 0" in response.read().decode()
     post("action/access", **access)
     radius(b"pool-utama")
     assert "pool-utama" in post("network/profiles")
@@ -120,6 +131,16 @@ def exercise():
     for _ in range(2):
         http("/api/webhook/mpwa", message, {"Content-Type":"application/json","x-webhook-secret":"a"*32})
     assert sum(k=="/api/send-message" for k,v in calls)==1
+    post("action/generate", id=1, period="2098-01")
+    assert "<svg" in post("qr/1")
+    for _ in range(2):
+        http("/api/webhook/qris", json.dumps(dict(invoice=1,amount=100001,reference="local-only")).encode(),
+             {"Content-Type":"application/json","x-webhook-secret":"b"*32})
+    assert "Lunas" in http("/admin/invoice/1",headers=admin)
+    with sqlite3.connect("test.db") as c:
+        assert c.execute("SELECT active_until FROM subscribers").fetchone()==("2098-02-15",)
+        assert c.execute("SELECT count(*) FROM receipts").fetchone()==(1,)
+    print("METRIC QRIS nominal, replay and expiry OK")
     print("METRIC RADIUS signed PAP, RouterOS, ACS, GenieACS, OLT gateway, MPWA OK")
 
 
@@ -128,8 +149,10 @@ with tempfile.TemporaryDirectory() as directory:
     with open("users.json","w") as users:
         json.dump({"test-user":"fixture"},users)
     endpoint = "http://127.0.0.1:8990"
+    payload="00020101021153033605802ID6304"
+    os.environ.update(QRIS_PAYLOAD=payload+format(binascii.crc_hqx(payload.encode(),65535),"04X"),QRIS_SECRET="b"*32)
     os.environ.update(BILLING_PASSWORD=uuid.uuid4().hex,BILLING_DB="test.db",RADIUS_BIND="127.0.0.1",
-        RADIUS_NAS="127.0.0.1",RADIUS_SECRET=secret.decode(),RADIUS_USERS_FILE="users.json",ISOLIR_POOL="pool-isolir",
+        ISOLIR_LISTEN="127.0.0.1:3002",RADIUS_NAS="127.0.0.1",RADIUS_SECRET=secret.decode(),RADIUS_USERS_FILE="users.json",ISOLIR_POOL="pool-isolir",
         ROS_ADDR="127.0.0.1:8991",ROS_USER="local",ROS_PASSWORD="fixture",ACS_USER="acs",ACS_PASSWORD="test-device-password",
         MPWA_KEY="fixture",MPWA_SECRET="a"*32,MPWA_SENDER="6282000",MPWA_URL=endpoint,OLT_GATEWAY=endpoint,OLT_TOKEN="fixture",GENIEACS_URL=endpoint)
     services = [http_server.HTTPServer(("127.0.0.1",8990),Gateway),socketserver.TCPServer(("127.0.0.1",8991),Router)]
