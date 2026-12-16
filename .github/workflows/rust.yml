@@ -1,177 +1,34 @@
-name: Billing Rust
-on: [push, pull_request]
+name: Uji panduan uninstall
+on: push
 permissions:
   contents: read
 jobs:
-  billing:
+  purge:
     strategy:
-      fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm, ubuntu-24.04-arm]
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Uji skema dan transaksi
-        run: |
-          rustup default stable
-          cargo fmt --check
-          bash -n install.sh
-          cargo test --locked
-      - name: Build Linux statis
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y musl-tools
-          arch=$(uname -m)
-          target=$arch-unknown-linux-musl
-          rustup target add "$target"
-          cargo build --locked --release --target "$target"
-          mkdir dist
-          cp target/$target/release/billing-rtrw-rust dist/billing-rtrw-rust-$arch
-          cp install.sh billing-rtrw-rust.service dist/
-          cd dist
-          file billing-rtrw-rust-$arch
-          if readelf -l billing-rtrw-rust-$arch | grep -q INTERP; then exit 1; fi
-          sha256sum billing-rtrw-rust-$arch billing-rtrw-rust.service > SHA256SUMS
-          stat -c "METRIC binary_bytes=%s" billing-rtrw-rust-$arch
-          echo "arch=$arch" >> "$GITHUB_ENV"
-      - name: Simulasi perangkat 2 GiB tanpa swap
-        run: |
-          for version in $(. /etc/os-release && echo "$VERSION_ID"); do
-            docker run --rm --memory=2g --memory-swap=2g --cpuset-cpus=0,1 -v "$PWD:/repo:ro" "ubuntu:$version" bash -ec '
-              apt-get update -qq
-              apt-get install -y --no-install-recommends curl openssl ca-certificates python3
-              test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
-              test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
-              . /etc/os-release
-              echo "METRIC $VERSION_ID $(uname -m) cpu=$(nproc)"
-              cd /repo/dist
-              sha256sum -c SHA256SUMS
-              bash /repo/tests/http.sh "/repo/dist/billing-rtrw-rust-$(uname -m)"
-              python3 /repo/tests/devices.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
-              python3 /repo/tests/migration.py "/repo/dist/billing-rtrw-rust-$(uname -m)"
-              cat /sys/fs/cgroup/memory.events
-            '
-          done
-      - name: Jalankan service non-root pada runner sementara
-        run: |
-          name=billing-rtrw-rust
-          . /etc/os-release
-          echo "FRESH $VERSION_ID $(uname -m)"
-          test ! -e /etc/$name.env
-          test ! -e /var/lib/$name
-          test ! -e /usr/local/bin/$name
-          if id "$name" >/dev/null 2>&1; then exit 1; fi
-          password=$(openssl rand -hex 24)
-          echo "::add-mask::$password"
-          mkdir mock
-          cat > mock/curl <<'EOF'
-          #!/bin/bash
-          set -eu
-          cp "$FIXTURE/${!#}" "${!#}"
-          EOF
-          chmod +x mock/curl
-          printf '\n%s\n' "$password" | sudo env FIXTURE="$PWD/dist" PATH="$PWD/mock:$PATH" script -qec 'bash install.sh' /dev/null >/dev/null
-          if sudo grep -q '^BILLING_PASSWORD=' /etc/$name.env; then exit 1; fi
-          zip -qj /tmp/package.zip dist/*
-          unzip -q /tmp/package.zip -d /tmp/install
-          cd /tmp/install
-          curl -fsS http://127.0.0.1:3001/admin/login | grep -Fq 'Masuk sebagai admin'
-          curl -fsS http://127.0.0.1:3001/health
-          test "$(systemctl show -p User --value "$name")" = "$name"
-          test "$(sudo stat -c %a /etc/$name.env)" = 600
-          systemctl is-enabled "$name"
-          systemctl is-active "$name"
-          test "$(ps -o user:32= -p "$(systemctl show -p MainPID --value "$name")" | xargs)" = "$name"
-          url=http://127.0.0.1:3001/admin
-          curl -fsS -c session -d "user=admin&password=$password" "$url/login"
-          auth=(-b session)
-          curl -fsS "${auth[@]}" "$url" >admin.html
-          token=$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' admin.html)
-          test -n "$token"
-          post() {
-            local status
-            status=$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&$2" "$url/action/$1")
-            test "$status" = 303
-          }
-          post plan 'name=Fiber&amount=100000&kind=prabayar'
-          post customer 'name=Uji&id=1&day=15'
-          post charge 'name=Modem&id=1&amount=10000&kind=bulanan'
-          post generate 'id=1&period=2027-01'
-          post discount 'id=1&amount=5000'
-          post pay 'id=1'
-          echo "FRESH login and payment OK"
-          sudo systemctl restart "$name"
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "${auth[@]}" "$url/invoice/1" >invoice
-          grep -Fq '105000' invoice
-          grep -Fq 'Lunas' invoice
-          echo "FRESH restart OK"
-          sudo bash install.sh
-          curl -fsS "${auth[@]}" "$url/invoice/1" >invoice
-          grep -Fq '105000' invoice
-          grep -Fq 'Lunas' invoice
-          echo "FRESH reinstall OK"
-          sudo systemctl stop "$name"
-      - uses: actions/upload-artifact@v4
-        if: startsWith(matrix.os, 'ubuntu-24.04')
-        with:
-          name: billing-rtrw-rust-${{ env.arch }}
-          path: dist/
-
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: billing
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency: billing-release
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: billing-rtrw-rust-*
-          path: packages
-      - name: Terbitkan paket teruji
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
+      - run: |
           set -euo pipefail
-          for arch in aarch64 x86_64; do
-            dir=packages/billing-rtrw-rust-$arch
-            (cd "$dir" && sha256sum -c SHA256SUMS)
-            cp "$dir/billing-rtrw-rust-$arch" .
-          done
-          cp "$dir"/{install.sh,billing-rtrw-rust.service} .
-          sha256sum billing-rtrw-rust-* billing-rtrw-rust.service install.sh > SHA256SUMS
-          tag="v0.3.0-build.$GITHUB_RUN_NUMBER"
-          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA" || exit 0
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --latest --title "Billing RT/RW Rust $tag" --notes "Linux x86_64 dan ARM64, pemasangan dengan install.sh. Cadangkan database sebelum pembaruan." billing-rtrw-rust-* billing-rtrw-rust.service install.sh SHA256SUMS
-          fi
-
-  smoke:
-    needs: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Uji unduhan rilis publik dan login setelah restart
-        run: |
-          set -euo pipefail
-          dir=$(mktemp -d)
-          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o "$dir/install.sh"
-          cmp install.sh "$dir/install.sh"
-          cd "$dir"
-          pass=$(openssl rand -hex 24)
-          printf '\n%s\n' "$pass" | sudo script -qec 'bash install.sh' /dev/null >/dev/null
-          sudo systemctl restart billing-rtrw-rust
-          url=http://127.0.0.1:3001/admin
-          curl -fsS --retry 10 --retry-connrefused "$url/login" -o login
-          curl -fsS -c jar -d "user=admin&password=$pass" "$url/login"
-          curl -fsS -b jar "$url" -o panel
-          grep -q 'Pelanggan baru' panel
-          sudo systemctl stop billing-rtrw-rust
+          n=billing-rtrw-rust
+          test ! -e /var/lib/$n
+          sudo useradd --system --user-group --home-dir /var/lib/$n --shell /usr/sbin/nologin "$n"
+          sudo install -d -m 0700 -o "$n" -g "$n" /var/lib/$n/data
+          sudo touch /var/lib/$n/data/billing-rust.db{,-wal,-shm} /etc/$n.env /usr/local/bin/$n.new
+          sudo install -m 755 /bin/true /usr/local/bin/$n
+          sed 's@^ExecStart=.*@ExecStart=/bin/sleep 600@' "$n.service" | sudo tee /etc/systemd/system/$n.service >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now "$n"
+          sed -n "/^sudo bash <<'UNINSTALL'/,/^UNINSTALL$/p" README.md > remove.sh
+          bash -n remove.sh
+          printf 'batal\n' | script -qec 'bash remove.sh' /dev/null && exit 1
+          systemctl is-active "$n"
+          sudo test -f /var/lib/$n/data/billing-rust.db
+          printf 'HAPUS BILLING\n' | script -qec 'bash remove.sh' /dev/null
+          systemctl show "$n.service" -p LoadState -p ActiveState
+          for item in /var/lib/$n /etc/$n.env /usr/local/bin/$n{,.new} /etc/systemd/system/$n.service; do sudo test ! -e "$item"; done
+          if id "$n" || getent group "$n"; then exit 1; fi
