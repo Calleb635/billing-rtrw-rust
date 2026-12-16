@@ -107,3 +107,28 @@ jobs:
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --target "$GITHUB_SHA" --latest --title "Billing RT/RW Rust $tag" --notes "Linux x86_64 dan ARM64, pemasangan dengan install.sh. Cadangkan database sebelum pembaruan." billing-rtrw-rust-* billing-rtrw-rust.service install.sh SHA256SUMS
           fi
+
+  smoke:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Uji unduhan rilis publik dan login setelah restart
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o "$dir/install.sh"
+          cmp install.sh "$dir/install.sh"
+          cd "$dir"
+          pass=$(openssl rand -hex 24)
+          printf '\n%s\n' "$pass" | sudo script -qec 'bash install.sh' /dev/null >/dev/null
+          sudo systemctl restart billing-rtrw-rust
+          url=http://127.0.0.1:3001/admin
+          curl -fsS --retry 10 --retry-connrefused "$url/login" -o login
+          curl -fsS -c jar -d "user=admin&password=$pass" "$url/login"
+          curl -fsS -b jar "$url" -o panel
+          grep -q 'Pelanggan baru' panel
+          sudo systemctl stop billing-rtrw-rust

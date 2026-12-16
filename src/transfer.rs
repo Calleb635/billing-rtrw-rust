@@ -78,16 +78,34 @@ pub fn import(c: &mut Connection, mode: &str, path: &Path) -> Result<()> {
                 ],
             )?;
         }
-        let mut q=old.prepare("SELECT id,name,package_id,date(expired_at),coalesce(phone,''),nullif(pppoe_username,''),status FROM customers")?;
+        let mut q=old.prepare("SELECT id,name,package_id,date(expired_at),coalesce(phone,''),nullif(pppoe_username,''),status,* FROM customers")?;
         let mut rows = q.query([])?;
         while let Some(r) = rows.next()? {
             let id: i64 = r.get(0)?;
             let expiry: Option<String> = r.get(3)?;
-            let day = expiry
-                .as_ref()
-                .and_then(|d| d.get(8..))
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
+            let prepaid: bool = tx.query_row(
+                "SELECT kind='prabayar' FROM plans WHERE id=?",
+                [r.get::<_, i64>(2)?],
+                |r| r.get(0),
+            )?;
+            let day = if prepaid {
+                r.get::<_, Option<u32>>("prepaid_renewal_day")
+                    .ok()
+                    .flatten()
+                    .filter(|d| *d > 0)
+                    .or_else(|| {
+                        use chrono::Datelike;
+                        let date = expiry.as_ref()?.parse::<chrono::NaiveDate>().ok()?;
+                        (date.succ_opt()?.month() == date.month()).then_some(date.day())
+                    })
+                    .unwrap_or(0)
+            } else {
+                r.get::<_, Option<u32>>("isolate_day")
+                    .ok()
+                    .flatten()
+                    .filter(|d| *d > 0)
+                    .unwrap_or(10)
+            };
             tx.execute(
                 "INSERT INTO subscribers VALUES(?,?,?,?,?)",
                 params![id, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, day, expiry],
@@ -169,7 +187,10 @@ pub fn import(c: &mut Connection, mode: &str, path: &Path) -> Result<()> {
             );
             let first = chrono::NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d")
                 .map_err(|_| Error::Input("Periode tidak valid."))?;
-            let end = (first + chrono::Months::new(1)).pred_opt().unwrap();
+            let (first, end) = snapshot["usage_period"]
+                .as_str()
+                .and_then(legacy_period)
+                .unwrap_or_else(|| (first, (first + chrono::Months::new(1)).pred_opt().unwrap()));
             let paid = match r.get::<_, String>("status")?.as_str() {
                 "paid" => Some(
                     r.get::<_, Option<String>>("paid_at")?
@@ -243,5 +264,57 @@ pub fn import(c: &mut Connection, mode: &str, path: &Path) -> Result<()> {
         }
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn legacy_period(text: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    fn parse(s: &str) -> Option<chrono::NaiveDate> {
+        if let Ok(date) = s.trim().parse() {
+            return Some(date);
+        }
+        let mut words = s.split_whitespace();
+        let day = words.next()?.parse().ok()?;
+        let name = words.next()?;
+        let month = [
+            "Januari",
+            "Februari",
+            "Maret",
+            "April",
+            "Mei",
+            "Juni",
+            "Juli",
+            "Agustus",
+            "September",
+            "Oktober",
+            "November",
+            "Desember",
+        ]
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(name))?
+            + 1;
+        let year = words.next()?.parse().ok()?;
+        if words.next().is_some() {
+            return None;
+        }
+        chrono::NaiveDate::from_ymd_opt(year, month as u32, day)
+    }
+    let (a, b) = text.split_once('–').or_else(|| text.split_once(" - "))?;
+    let pair = (parse(a)?, parse(b)?);
+    (pair.0 <= pair.1).then_some(pair)
+}
+
+#[test]
+fn imported_renewal() -> Result<()> {
+    let mut c = Connection::open_in_memory()?;
+    crate::db::init(&mut c)?;
+    let (start, end) = legacy_period("15 Januari 2027 – 15 Februari 2027").unwrap();
+    c.execute_batch("INSERT INTO plans VALUES(1,'Fiber',100000,'prabayar');INSERT INTO subscribers VALUES(1,'Uji',1,15,'2027-01-15');")?;
+    c.execute("INSERT INTO bills(id,subscriber,period,kind,start,end) VALUES(1,1,'2027-01','prabayar',?,?)",params![start.to_string(),end.to_string()])?;
+    crate::db::pay(&mut c, 1)?;
+    assert_eq!(
+        c.query_row("SELECT active_until FROM subscribers", [], |r| r
+            .get::<_, String>(0))?,
+        "2027-02-15"
+    );
     Ok(())
 }

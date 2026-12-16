@@ -25,7 +25,8 @@ post() {
 curl -fsS "${auth[@]}" -d "token=$token&current=$BILLING_PASSWORD&ROS_USER=simulator&OLT_TOKEN=mock-secret" "$url/integrations" | grep -q 'tersimpan'
 curl -fsS "${auth[@]}" "$url/setup" -o setup
 grep -q simulator setup
-! grep -q mock-secret setup
+if grep -q mock-secret setup; then exit 1; fi
+test "$(curl -sS "${auth[@]}" -o /dev/null -w '%{http_code}' -d "token=$token&current=$BILLING_PASSWORD&ISOLIR_LISTEN=127.0.0.1:3001" "$url/integrations")" = 400
 post plan 'name=Fiber&amount=100000&kind=prabayar'
 post customer 'name=Uji&id=1&day=15'
 post charge 'name=Modem&id=1&amount=10000&kind=bulanan'

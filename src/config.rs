@@ -126,6 +126,44 @@ pub async fn save(State(app): State<App>, Form(v): Form<Map>) -> Result<Html<Str
                 )?;
             }
         }
+        let settings = read(&t)?;
+        let get = |key: &str| {
+            settings
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| std::env::var(key).unwrap_or_default())
+        };
+        if !get("ACS_USER").is_empty() && get("ACS_PASSWORD").len() < 16 {
+            return Err(Error::Input("ACS memerlukan sandi minimal 16 byte."));
+        }
+        if !get("RADIUS_BIND").is_empty() {
+            if get("RADIUS_NAS").parse::<std::net::IpAddr>().is_err()
+                || get("RADIUS_SECRET").len() < 16
+                || !std::fs::read(get("RADIUS_USERS_FILE"))
+                    .ok()
+                    .is_some_and(|b| serde_json::from_slice::<Map>(&b).is_ok())
+            {
+                return Err(Error::Input(
+                    "Periksa NAS, secret, dan berkas JSON RADIUS_USERS_FILE di server.",
+                ));
+            }
+        }
+        if get("ROS_AUTO_DISCONNECT") == "1"
+            && (get("ISOLIR_POOL").is_empty() || get("RADIUS_BIND").is_empty())
+        {
+            return Err(Error::Input(
+                "Pemutusan otomatis memerlukan pool isolir dan RADIUS.",
+            ));
+        }
+        if let Ok(addr) = get("ISOLIR_LISTEN").parse::<std::net::SocketAddr>() {
+            if get("BILLING_LISTEN")
+                .parse::<std::net::SocketAddr>()
+                .map_or(3001, |a| a.port())
+                == addr.port()
+            {
+                return Err(Error::Input("Pisahkan port isolir dari port admin."));
+            }
+        }
         t.commit()?;
         Ok(())
     })
