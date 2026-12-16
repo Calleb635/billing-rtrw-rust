@@ -32,12 +32,12 @@ pub fn init(c: &mut Connection) -> Result<()> {
         return Err(Error::Input("Gunakan database khusus billing Rust."));
     }
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 2 {
+    if version > 3 {
         return Err(Error::Input("Versi database lebih baru dari aplikasi."));
     }
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.pragma_update(None, "application_id", 1381257815)?;
-    tx.pragma_update(None, "user_version", 2)?;
+    tx.pragma_update(None, "user_version", 3)?;
     tx.commit()?;
     Ok(())
 }
