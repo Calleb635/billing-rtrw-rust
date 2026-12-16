@@ -1,11 +1,17 @@
-# Billing RT/RW Rust 0.2
+# Billing RT/RW Rust 0.3
 
 Aplikasi Rust untuk paket, pelanggan, tagihan, pembayaran, akses jaringan, dan operasi staf. Server Axum menggunakan SQLite tertanam. Versi ini ditujukan untuk uji penerimaan sebelum migrasi produksi. Referensi fitur berasal dari [billing-rtrw](https://github.com/Calleb635/billing-rtrw) dan dokumentasi AliJayaNet-Bill.
 
 ## Instalasi paket Linux
 
-1. Buka [GitHub Actions](https://github.com/Calleb635/billing-rtrw-rust/actions/workflows/rust.yml), pilih proses hijau untuk commit yang diinginkan. Periksa `uname -m` dan unduh artefak `billing-rtrw-rust-aarch64` untuk STB ARM64 atau `billing-rtrw-rust-x86_64` untuk PC. Ekstrak ZIP lalu masuk ke direktori hasil ekstraksi.
-2. Jalankan `sudo bash install.sh`. Installer memeriksa SHA256 binary dan unit, membuat akun layanan non-root serta meminta sandi awal. Untuk pemasangan ulang, simpan cadangan SQLite lebih dulu. File konfigurasi lama digunakan kembali.
+Pada Ubuntu Server dengan systemd, pasang `curl` dan `ca-certificates`. Dari terminal interaktif gunakan
+
+```bash
+curl -fsSL https://github.com/Calleb635/billing-rtrw-rust/releases/latest/download/install.sh -o install.sh && sudo bash install.sh
+```
+
+1. Dari hasil `git clone`, cukup jalankan `sudo bash install.sh`. Installer mengunduh **rilis stabil terbaru** sesuai arsitektur dan memeriksa SHA256 binary serta unit. Untuk instalasi offline, ekstrak artefak GitHub Actions sesuai arsitektur dan jalankan installer di dalamnya.
+2. Tekan Enter untuk localhost atau ketik IPv4 LAN privat yang tercantum. Akses LAN memakai `http://IP_LAN:3001/admin` hanya di jaringan tepercaya. Gunakan HTTPS dengan `COOKIE_SECURE=1` untuk produksi. Masukkan sandi awal 12–256 karakter. Setelah startup berhasil installer menghapus BILLING_PASSWORD dari file env. Database menyimpan hash Argon2id. Pembaruan memakai database dan konfigurasi lama. Cadangkan keduanya sebelum pembaruan.
 3. Lihat `sudo systemctl status billing-rtrw-rust` dan `sudo journalctl -u billing-rtrw-rust -n 30`. File konfigurasi layanan ada di `/etc/billing-rtrw-rust.env`, database di `/var/lib/billing-rtrw-rust/data/billing-rust.db`. Setelah mengubah konfigurasi, jalankan `sudo systemctl restart billing-rtrw-rust`.
 4. Secara bawaan, akses admin dibatasi ke localhost. Dari komputer Anda jalankan `ssh -L 8301:127.0.0.1:3001 pengguna@IP-STB`, buka `http://127.0.0.1:8301/admin` dan login dengan nama `admin` dan sandi tadi. Gunakan HTTPS untuk akses pelanggan dan staf. Buka **Penyiapan** untuk memeriksa konfigurasi ISP, router, MPWA dan paket.
 
@@ -23,7 +29,13 @@ export BILLING_PASSWORD
 ./target/release/billing-rtrw-rust
 ```
 
-Buka `http://127.0.0.1:3001/admin` dan gunakan akun `admin` dengan sandi tersebut. Untuk server jarak jauh, gunakan terowongan SSH atau reverse proxy HTTPS. Kredensial memakai HTTP Basic. Nama pengguna dapat ditetapkan melalui `BILLING_ADMIN`, alamat listener dengan `BILLING_LISTEN`, dan file database dengan `BILLING_DB`. Lokasi awal adalah `data/billing-rust.db`. Jalankan berdampingan dengan billing lama menggunakan port lain. Simpan sandi di pengelola layanan saat dipakai berkelanjutan.
+Buka `http://127.0.0.1:3001/admin` dan gunakan akun `admin` dengan sandi tersebut. Untuk server jarak jauh, gunakan terowongan SSH atau reverse proxy HTTPS. Sesi admin berlaku 8 jam. Ganti sandi di Penyiapan untuk mencabut seluruh sesi. Nama pengguna dapat ditetapkan melalui `BILLING_ADMIN`, alamat listener dengan `BILLING_LISTEN`, dan file database dengan `BILLING_DB`. Lokasi awal adalah `data/billing-rust.db`. Jalankan berdampingan dengan billing lama menggunakan port lain. Simpan sandi di pengelola layanan saat dipakai berkelanjutan.
+
+## Penyiapan integrasi
+
+Di Admin → Penyiapan, isi grup layanan yang diperlukan dan konfirmasikan sandi admin. Nilai disimpan dalam SQLite dan mengesampingkan environment setelah restart. Lindungi database beserta cadangannya karena nilai rahasia integrasi tersimpan di dalamnya. Siapkan berkas RADIUS_USERS_FILE sebelum mengaktifkan RADIUS. Jika pengaturan gagal saat restart, hentikan layanan, cadangkan DB dan hapus hanya entri yang keliru dari tabel integration_config sebelum menjalankan ulang.
+
+Menu Jaringan → Daftar ONU HSGQ GPON membaca SNMP v2c (paket `snmp`, konfigurasi Net-SNMP akun layanan). Profil percobaan 50224 dari repo Node membaca serial, nama, status mentah, jarak, firmware dan uptime. Dukungan firmware G02ID belum diverifikasi di perangkat. Operasi tulis tetap lewat gateway.
 
 ## Alur admin
 
@@ -40,7 +52,7 @@ Di panel admin, terbitkan kode akses untuk pelanggan lalu kirim kode secara prib
 - Pengaturan pelanggan menyimpan profil PPP, nama pool, nomor WhatsApp angka dengan kode negara, dan ID GenieACS. VIP bebas isolir otomatis. Isolir manual berlaku sampai dinonaktifkan oleh admin. Tagihan sekali bayar tidak mengisolir pelanggan.
 - Terbit otomatis bersifat opsional. Setiap 15 menit mulai jam 01 WIB aplikasi mencari pelanggan yang belum memiliki tagihan bulan berjalan. Pengingat berbentuk daftar seperti `5,7,14`, berdasarkan tagihan yang sudah terbit. Pengiriman MPWA mencatat respons HTTP sukses per pelanggan, tanggal jatuh tempo dan selisih hari.
 - Menu Tim membuat kode masuk untuk `/staff`. Kasir melunasi tagihan, teknisi menandai pekerjaan yang ditugaskan, agen membeli stok kode voucher yang sudah disiapkan admin. Kode harus aktif di router sebelumnya. Klien Android dapat memanggil `GET /api/v1/me` dan `GET /api/v1/work` dengan header `Authorization: Bearer KODE_STAF`. API ini belum menyamai keseluruhan kontrak APK lama.
-- Aplikasi memigrasikan database Rust v1 saat dibuka. Untuk migrasi dari Node.js, siapkan snapshot SQLite konsisten. Tentukan `BILLING_PASSWORD` serta `BILLING_DB` berisi lokasi baru yang kosong lalu jalankan `billing-rtrw-rust import-node /lokasi/snapshot.db`. Impor memakai transaksi, membaca skema billing Node dengan katalog, memindahkan paket, pelanggan, biaya, dan total invoice. Periode historis dipetakan ke bulan kalender dan satu baris total, jenis paket mengikuti paket saat impor. Siklus mengikuti tanggal kedaluwarsa. Paket durasi harian dan status invoice di luar paid/unpaid perlu pemetaan tersendiri. Periksa jumlah, saldo, tanggal, status isolir, dan biaya sekali bayar sebelum mengaktifkan otomatisasi. Konfigurasi perangkat dan sandi tidak diimpor.
+- Aplikasi memigrasikan database Rust v1 saat dibuka. Untuk migrasi dari Node.js, siapkan snapshot SQLite konsisten. Tentukan `BILLING_DB` berisi lokasi baru yang kosong lalu jalankan `billing-rtrw-rust import-node /lokasi/snapshot.db`. Impor memakai transaksi, membaca skema billing Node dengan katalog, memindahkan paket, pelanggan, biaya, dan total invoice. Rincian line_items dan diskon admin direkonsiliasi terhadap total bersih. Selisih membatalkan impor. Data tanpa rincian memakai satu baris total. Arsip legacy_invoices menyimpan snapshot termasuk invoice batal. Label periode lama ditampilkan jika tersedia, tanggal internal memakai bulan kalender. Siklus mengikuti tanggal kedaluwarsa. Paket durasi harian dan status invoice di luar paid/unpaid perlu pemetaan tersendiri. Periksa jumlah, saldo, tanggal, status isolir, dan biaya sekali bayar sebelum mengaktifkan otomatisasi. Konfigurasi perangkat dan sandi tidak diimpor.
 - Menu Pengaturan menyediakan ekspor CSV. Untuk menambah pelanggan pada paket yang tersedia, gunakan `billing-rtrw-rust import-csv pelanggan.csv` dengan header `name,plan,day,phone,username`. Impor menambah baris dan membatalkan transaksi jika ada data yang gagal. Gunakan database uji untuk memeriksa hasil sebelum mengimpor sekali ke tujuan.
 
 ## Integrasi opsional

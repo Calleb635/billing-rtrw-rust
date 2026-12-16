@@ -58,9 +58,17 @@ jobs:
       - name: Jalankan service non-root pada runner sementara
         run: |
           name=billing-rtrw-rust
-          sudo install -m 0600 /dev/null /etc/$name.env
-          printf 'BILLING_PASSWORD=%s\nBILLING_LISTEN=127.0.0.1:3001\n' "$(openssl rand -hex 24)" | sudo tee /etc/$name.env >/dev/null
+          mkdir mock
+          cat > mock/curl <<'EOF'
+          #!/bin/bash
+          set -eu
+          cp "$FIXTURE/${!#}" "${!#}"
+          EOF
+          chmod +x mock/curl
+          printf '\n%s\n' "$(openssl rand -hex 24)" | sudo env FIXTURE="$PWD/dist" PATH="$PWD/mock:$PATH" script -qec 'bash install.sh' /dev/null >/dev/null
+          if sudo grep -q '^BILLING_PASSWORD=' /etc/$name.env; then exit 1; fi
           sudo bash dist/install.sh
+          curl -fsS http://127.0.0.1:3001/admin/login | grep -Fq 'Masuk sebagai admin'
           curl -fsS http://127.0.0.1:3001/health
           test "$(systemctl show -p User --value "$name")" = "$name"
           sudo systemctl stop "$name"
@@ -68,3 +76,34 @@ jobs:
         with:
           name: billing-rtrw-rust-${{ env.arch }}
           path: dist/
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: billing
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: billing-release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: billing-rtrw-rust-*
+          path: packages
+      - name: Terbitkan paket teruji
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for arch in aarch64 x86_64; do
+            dir=packages/billing-rtrw-rust-$arch
+            (cd "$dir" && sha256sum -c SHA256SUMS)
+            cp "$dir/billing-rtrw-rust-$arch" .
+          done
+          cp "$dir"/{install.sh,billing-rtrw-rust.service} .
+          sha256sum billing-rtrw-rust-* billing-rtrw-rust.service install.sh > SHA256SUMS
+          tag="v0.3.0-build.$GITHUB_RUN_NUMBER"
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA" || exit 0
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --latest --title "Billing RT/RW Rust $tag" --notes "Linux x86_64 dan ARM64, pemasangan dengan install.sh. Cadangkan database sebelum pembaruan." billing-rtrw-rust-* billing-rtrw-rust.service install.sh SHA256SUMS
+          fi
